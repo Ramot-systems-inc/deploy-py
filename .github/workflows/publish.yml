@@ -4,21 +4,15 @@ on:
     push:
         tags: ["v*"]
     workflow_dispatch:
-        inputs:
-            runner:
-                description: 'Runner environment to execute on'
-                required: false
-                default: 'self-hosted'
-                type: choice
-                options:
-                    - self-hosted
-                    - github-hosted
 
 jobs:
     publish:
         name: Build and Publish sb90-deploy
-        runs-on: ${{ (inputs.runner == 'github-hosted' || vars.CI_RUNNER == 'github-hosted') && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "python"]') }}
+        runs-on: ubuntu-latest
         timeout-minutes: 20
+        permissions:
+            contents: read
+            id-token: write
 
         steps:
             - name: Checkout repository
@@ -34,12 +28,21 @@ jobs:
                   python -m pip install --upgrade pip build
                   python -m build .
 
+            # Public package: PyPI via trusted publishing (no token). Off until
+            # the PyPI publisher for sb90-deploy exists; then set the repo variable
+            # PYPI_PUBLISH=true. The org index below keeps serving private consumers.
+            - name: Publish to PyPI
+              if: vars.PYPI_PUBLISH == 'true'
+              uses: pypa/gh-action-pypi-publish@release/v1
+              with:
+                  skip-existing: true
+
             # This repo is private; the .github repo is public and needs no
             # source or auth to install from — mirrors Bluz's publish-cli-index.
             - name: Checkout .github index repo
               uses: actions/checkout@v7
               with:
-                  repository: System-B90/.github
+                  repository: Ramot-systems-inc/.github
                   token: ${{ secrets.CLASSIC_ACCESS_TOKEN }}
                   path: org-github
 

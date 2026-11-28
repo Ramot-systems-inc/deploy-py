@@ -54,7 +54,7 @@ class AppSpec:
         # Operator tooling installed into the bundle's .venv (e.g. bluz).
         self.venv_packages = list(data.get("venv_packages", []))
         self.pip_index = data.get(
-            "pip_index", "https://system-b90.github.io/.github/pypi/"
+            "pip_index", "https://ramot-systems-inc.github.io/.github/pypi/"
         )
         # Extra lines printed after a successful install.
         self.post_install = list(data.get("post_install", []))

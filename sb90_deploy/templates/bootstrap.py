@@ -27,7 +27,7 @@ VENV = os.path.join(HERE, ".venv")
 WHEELS = os.path.join(HERE, "wheels")
 REQUIREMENTS = os.path.join(HERE, "requirements.txt")
 STAMP = os.path.join(VENV, ".sb90-stamp")
-INDEX = "https://system-b90.github.io/.github/pypi/"
+INDEX = "https://ramot-systems-inc.github.io/.github/pypi/"
 # min(bundle.DEFAULT_PYTHONS): the floor when app.json names no pythons.
 DEFAULT_FLOOR = (3, 10)
 _PYTHON_RE = re.compile(r"^(\d+)\.(\d+)$")

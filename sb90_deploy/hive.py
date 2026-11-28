@@ -17,7 +17,7 @@ from . import prompts
 from .console import paint, say
 
 MANUAL = "MANUAL_ENTRY_REQUIRED"
-INDEX = "https://system-b90.github.io/.github/pypi/"
+INDEX = "https://ramot-systems-inc.github.io/.github/pypi/"
 
 
 def _client_class():

@@ -5,15 +5,6 @@ on:
         branches: [master]
     pull_request:
     workflow_dispatch:
-        inputs:
-            runner:
-                description: 'Runner environment to execute on'
-                required: false
-                default: 'self-hosted'
-                type: choice
-                options:
-                    - self-hosted
-                    - github-hosted
 
 jobs:
     # GitHub-hosted on purpose (see the org CLAUDE.md "Runners"): short, PR-only,
@@ -21,17 +12,17 @@ jobs:
     # and the self-hosted pool is Linux-only.
     test:
         name: Lint and Test (${{ matrix.os }}, py${{ matrix.python }})
-        runs-on: ${{ (matrix.os == 'self-hosted' && (inputs.runner == 'github-hosted' || vars.CI_RUNNER == 'github-hosted')) && 'ubuntu-latest' || matrix.runner }}
+        runs-on: ${{ matrix.runner }}
         timeout-minutes: 15
         strategy:
             fail-fast: false
             matrix:
                 include:
-                    - os: self-hosted
-                      runner: [self-hosted, Linux, python]
+                    - os: ubuntu-latest
+                      runner: ubuntu-latest
                       python: "3.11"
-                    - os: self-hosted
-                      runner: [self-hosted, Linux, python]
+                    - os: ubuntu-latest
+                      runner: ubuntu-latest
                       python: "3.13"
                     - os: windows-latest
                       runner: windows-latest
@@ -48,7 +39,7 @@ jobs:
                   python-version: ${{ matrix.python }}
 
             - name: Install
-              run: python -m pip install --upgrade pip ".[dev,lint,bundle]" --extra-index-url https://system-b90.github.io/.github/pypi/
+              run: python -m pip install --upgrade pip ".[dev,lint,bundle]" --extra-index-url https://ramot-systems-inc.github.io/.github/pypi/
 
             - name: Ruff
               run: ruff check . && ruff format --check .
