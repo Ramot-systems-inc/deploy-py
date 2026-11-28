@@ -343,7 +343,7 @@ def download_wheels(
             lock.unlink()
 
 
-DEFAULT_PIP_INDEX = "https://system-b90.github.io/.github/pypi/"
+DEFAULT_PIP_INDEX = "https://ramot-systems-inc.github.io/.github/pypi/"
 
 
 def wheels_for_tool(
