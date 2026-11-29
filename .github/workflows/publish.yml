@@ -43,7 +43,7 @@ jobs:
               uses: actions/checkout@v7
               with:
                   repository: Ramot-systems-inc/.github
-                  token: ${{ secrets.CLASSIC_ACCESS_TOKEN }}
+                  token: ${{ secrets.RAMOT_CI_TOKEN }}
                   path: org-github
 
             - name: Copy distributions and regenerate index
