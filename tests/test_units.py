@@ -41,7 +41,7 @@ def test_set_value_edits_in_place_and_keeps_comments(tmp_path):
 def test_compose_images_resolves_own_tag_and_defaults():
     text = COMPOSE + "  db:\n    image: postgres:${PG:-15-alpine}\n"
     assert compose_images(text, "DEMO_VERSION", "v9") == [
-        ("ghcr.io/system-b90/demo/ui:v9", True),
+        ("ghcr.io/ramot-systems-inc/demo/ui:v9", True),
         ("nginx:1.27-alpine", False),
         ("postgres:15-alpine", False),
     ]
@@ -49,7 +49,7 @@ def test_compose_images_resolves_own_tag_and_defaults():
 
 def test_archive_names():
     assert (
-        image_archive_name("ghcr.io/system-b90/bluz/ui:v1", True, "bluz")
+        image_archive_name("ghcr.io/ramot-systems-inc/bluz/ui:v1", True, "bluz")
         == "bluz-ui.tar"
     )
     assert image_archive_name(

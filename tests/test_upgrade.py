@@ -17,7 +17,7 @@ def _update(deployment, *args):
 def test_offline_package_loads_every_image_refreshes_bundle_and_rolls(
     deployment, tmp_path, calls, monkeypatch
 ):
-    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/system-b90/demo/ui:v2.0.0")
+    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/ramot-systems-inc/demo/ui:v2.0.0")
     package = make_bundle(tmp_path / "pkg", "v2.0.0", with_images=True)
 
     assert _update(deployment, "--package", str(package)) == 0
@@ -44,7 +44,7 @@ def test_offline_package_loads_every_image_refreshes_bundle_and_rolls(
 def test_accepts_the_tarball_and_descends_into_its_wrapper_dir(
     deployment, tmp_path, calls, monkeypatch
 ):
-    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/system-b90/demo/ui:v2.0.0")
+    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/ramot-systems-inc/demo/ui:v2.0.0")
     make_bundle(tmp_path / "wrap" / "demo", "v2.0.0", with_images=True)
     archive = tmp_path / "demo-offline-v2.0.0.tar.gz"
     with tarfile.open(archive, "w:gz") as tar:
@@ -99,7 +99,7 @@ def test_failed_roll_reports_rollback_and_keeps_backups(
 
 
 def test_wrong_running_tag_is_caught(deployment, tmp_path, calls, monkeypatch, capsys):
-    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/system-b90/demo/ui:v1.0.0")
+    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/ramot-systems-inc/demo/ui:v1.0.0")
     package = make_bundle(tmp_path / "pkg", "v2.0.0", with_images=True)
     assert _update(deployment, "--package", str(package)) == 1
     assert "post-roll verification" in capsys.readouterr().out
@@ -122,7 +122,7 @@ def _compose_calls(calls):
 def test_autodetects_overlay_when_link_hive_persisted_network(
     deployment, tmp_path, calls, monkeypatch
 ):
-    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/system-b90/demo/ui:v2.0.0")
+    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/ramot-systems-inc/demo/ui:v2.0.0")
     (deployment / "docker-compose.hive-local.yml").write_text("services: {}\n")
     with open(deployment / ".env", "a") as env:
         env.write("HIVE_NETWORK_NAME=hive-stack_hive-net\n")
@@ -134,7 +134,7 @@ def test_autodetects_overlay_when_link_hive_persisted_network(
 
 
 def test_no_overlay_when_link_hive_never_ran(deployment, tmp_path, calls, monkeypatch):
-    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/system-b90/demo/ui:v2.0.0")
+    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/ramot-systems-inc/demo/ui:v2.0.0")
     (deployment / "docker-compose.hive-local.yml").write_text("services: {}\n")
     package = make_bundle(tmp_path / "pkg", "v2.0.0", with_images=True)
 
@@ -144,7 +144,7 @@ def test_no_overlay_when_link_hive_never_ran(deployment, tmp_path, calls, monkey
 
 
 def test_explicit_overlay_env_var_still_wins(deployment, tmp_path, calls, monkeypatch):
-    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/system-b90/demo/ui:v2.0.0")
+    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/ramot-systems-inc/demo/ui:v2.0.0")
     custom = tmp_path / "custom-overlay.yml"
     custom.write_text("services: {}\n")
     monkeypatch.setenv("DEMO_COMPOSE_OVERLAY", str(custom))
@@ -166,7 +166,7 @@ def _edited_deployment(deployment):
 def test_hand_edited_files_are_listed_and_replaced_with_yes(
     deployment, tmp_path, calls, monkeypatch, capsys
 ):
-    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/system-b90/demo/ui:v2.0.0")
+    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/ramot-systems-inc/demo/ui:v2.0.0")
     _edited_deployment(deployment)
     package = make_bundle(tmp_path / "pkg", "v2.0.0", with_images=True)
 
@@ -185,7 +185,7 @@ def test_hand_edited_files_are_listed_and_replaced_with_yes(
 def test_declining_to_replace_hand_edits_stops_before_rolling(
     deployment, tmp_path, calls, monkeypatch, capsys
 ):
-    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/system-b90/demo/ui:v2.0.0")
+    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/ramot-systems-inc/demo/ui:v2.0.0")
     _edited_deployment(deployment)
     package = make_bundle(tmp_path / "pkg", "v2.0.0", with_images=True)
     replies = iter(["y", "n"])  # proceed with the upgrade, keep the edits
@@ -202,7 +202,7 @@ def test_declining_to_replace_hand_edits_stops_before_rolling(
 def test_deployment_without_manifest_warns_and_proceeds(
     deployment, tmp_path, calls, monkeypatch, capsys
 ):
-    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/system-b90/demo/ui:v2.0.0")
+    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/ramot-systems-inc/demo/ui:v2.0.0")
     package = make_bundle(tmp_path / "pkg", "v2.0.0", with_images=True)
 
     assert _update(deployment, "--package", str(package)) == 0
@@ -266,7 +266,7 @@ def _failure(monkeypatch, error, token="", pre_release=False):
         upgrade, "token_and_source", lambda: (token, "GH_TOKEN" if token else "")
     )
     me = SimpleNamespace(args=SimpleNamespace(pre_release=pre_release))
-    return upgrade.Upgrade._lookup_failure(me, error, "System-B90/Demo")
+    return upgrade.Upgrade._lookup_failure(me, error, "Ramot-systems-inc/Demo")
 
 
 def test_lookup_failure_names_each_cause(monkeypatch):
@@ -310,7 +310,7 @@ def _sb90_on_path(monkeypatch):
 def test_upgrade_adds_settings_the_new_release_asks_for(
     deployment, tmp_path, calls, monkeypatch
 ):
-    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/system-b90/demo/ui:v2.0.0")
+    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/ramot-systems-inc/demo/ui:v2.0.0")
     _sb90_on_path(monkeypatch)
     package = make_bundle(tmp_path / "pkg", "v2.0.0", with_images=True)
     (package / "setup.py").write_text(_WIZARD_SETUP)
@@ -329,7 +329,7 @@ def test_upgrade_with_an_old_wizard_warns_instead_of_reasking(
 ):
     from sb90_deploy import install
 
-    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/system-b90/demo/ui:v2.0.0")
+    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/ramot-systems-inc/demo/ui:v2.0.0")
     monkeypatch.setattr(install, "_wizard_supports_missing_only", lambda: False)
     package = make_bundle(tmp_path / "pkg", "v2.0.0", with_images=True)
     (package / "setup.py").write_text("raise SystemExit('must not run')\n")
@@ -363,7 +363,7 @@ def _sidecar_ups(calls):
 
 
 def test_restarts_a_sidecar_that_was_running(deployment, tmp_path, calls, monkeypatch):
-    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/system-b90/demo/ui:v2.0.0")
+    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/ramot-systems-inc/demo/ui:v2.0.0")
     monkeypatch.setenv("STUB_CONTAINERS", "demo-ui,demo-proxy,demo-hive-feed")
     _with_sidecar(deployment)
     package = _with_sidecar(make_bundle(tmp_path / "pkg", "v2.0.0", with_images=True))
@@ -381,7 +381,7 @@ def test_restarts_a_sidecar_that_was_running(deployment, tmp_path, calls, monkey
 
 
 def test_leaves_a_stopped_sidecar_stopped(deployment, tmp_path, calls, monkeypatch):
-    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/system-b90/demo/ui:v2.0.0")
+    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/ramot-systems-inc/demo/ui:v2.0.0")
     monkeypatch.setenv("STUB_CONTAINERS", "demo-ui,demo-proxy")
     _with_sidecar(deployment)
     package = _with_sidecar(make_bundle(tmp_path / "pkg", "v2.0.0", with_images=True))

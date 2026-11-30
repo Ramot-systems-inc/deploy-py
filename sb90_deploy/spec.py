@@ -141,7 +141,7 @@ def compose_images(compose_text, version_var, tag):
 
 
 def image_archive_name(reference, own, app_name):
-    """`ghcr.io/system-b90/bluz/ui:v1` -> `bluz-ui.tar`; `postgres:15` -> `postgres.tar`."""
+    """`ghcr.io/ramot-systems-inc/bluz/ui:v1` -> `bluz-ui.tar`; `postgres:15` -> `postgres.tar`."""
     last = reference.split("/")[-1]
     leaf = last.split(":", 1)[0].split("@", 1)[0]
     return f"{app_name}-{leaf}.tar" if own else leaf + ".tar"

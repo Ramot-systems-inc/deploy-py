@@ -19,7 +19,7 @@ from .console import Failure, report
 
 app = typer.Typer(
     name="sb90_deploy",
-    help="Install, upgrade and release System-B90 app deployments.",
+    help="Install, upgrade and release Ramot Systems app deployments.",
     no_args_is_help=False,
     rich_markup_mode="rich",
     context_settings={"help_option_names": ["-h", "--help"]},

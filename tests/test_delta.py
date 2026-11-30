@@ -40,7 +40,7 @@ def _save(path: Path, images: list[tuple[Image, dict[str, bytes]]]) -> Path:
 
 def _ui(version: str, extra: bytes = b""):
     layers = [OS_LAYER, _app_layer(version)] + ([extra] if extra else [])
-    return _image(f"ghcr.io/system-b90/demo/ui:{version}", layers)
+    return _image(f"ghcr.io/ramot-systems-inc/demo/ui:{version}", layers)
 
 
 def _nginx(layers: list[bytes] = NGINX):
@@ -231,7 +231,7 @@ def test_update_with_a_delta_rebuilds_loads_and_rolls(
 ):
     archive = _craft(packages, tmp_path, "v1.0.0")
     live = _live(packages, tmp_path, monkeypatch=monkeypatch)
-    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/system-b90/demo/ui:v2.0.0")
+    monkeypatch.setenv("STUB_IMAGE", "ghcr.io/ramot-systems-inc/demo/ui:v2.0.0")
 
     assert run_cli("update", "--root", str(live), "--yes", "--package", archive) == 0
 

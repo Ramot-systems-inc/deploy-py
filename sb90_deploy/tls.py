@@ -1,6 +1,6 @@
 """TLS for the app's nginx proxy.
 
-A leaf signed by a local "System-B90 Local Dev CA" that is created once and
+A leaf signed by a local "Ramot Systems Local Dev CA" that is created once and
 reused, so trusting ca.crt in the OS/browser survives leaf regeneration
 (peek-a-boo's approach). Leaves carry SANs — browsers ignore the CN, which is
 all Bluz's old `openssl req -subj /CN=...` certificate had.
@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives.serialization import (
 )
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-CA_NAME = "System-B90 Local Dev CA"
+CA_NAME = "Ramot Systems Local Dev CA"
 RENEW_BEFORE = timedelta(days=14)
 
 
@@ -48,7 +48,7 @@ def _name(common_name: str) -> x509.Name:
     return x509.Name(
         [
             x509.NameAttribute(NameOID.COUNTRY_NAME, "IL"),
-            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "System-B90"),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Ramot Systems"),
             x509.NameAttribute(NameOID.COMMON_NAME, common_name),
         ]
     )
