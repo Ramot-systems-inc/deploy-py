@@ -1,7 +1,7 @@
 # sb90-deploy
 
 Shared release bundling, install, in-place upgrade, setup-wizard and Hive
-integration flows for System-B90's app deployments (Bluz, madash, peek-a-boo).
+integration flows for Ramot Systems' app deployments (Bluz, madash, peek-a-boo).
 
 They were three diverging copies of Bluz's bash/PowerShell scripts. They are now
 one Python package, and each app keeps only a `deploy/app.json` describing
@@ -58,7 +58,7 @@ bundle's wheels, so an upgrade that ships new wheels also refreshes the tools.
                                        // BLUZ_COMPOSE_OVERLAY, BLUZ_ENV_FILE,
                                        // BLUZ_RELEASE_REPO, BLUZ_HEALTH_RETRIES,
                                        // BLUZ_BACKUP_SCRIPT, BLUZ_BACKUP_DIR
-  "release_repo": "System-B90/Bluz",
+  "release_repo": "Ramot-systems-inc/Bluz",
   "roll": ["ui", "sessions", "proxy"], // upgrade order: ui first (migrations), proxy last
   "health": {"service": "ui", "url": "http://127.0.0.1:3000/api/health"},
   "containers": {"ui": "bluz-ui", "proxy": "bluz-proxy"},
@@ -109,7 +109,7 @@ w.write()  # keeps keys it does not own
 ```
 
 `break_glass()` writes `BREAK_GLASS_USERNAME` and `BREAK_GLASS_PASSWORD_HASH` (scrypt,
-the format `@system-b90/hive-nextauth` checks). It generates the password, prints it once
+the format `@ramot-systems-inc/hive-nextauth` checks). It generates the password, prints it once
 to put in a vault, and keeps only the hash. A re-run keeps it unless the operator says to
 rotate it. On an upgrade from before break-glass, missing-only mode adds it once.
 
@@ -137,7 +137,7 @@ resolved per target platform and Python with `uv pip compile`, because `pip down
 In an app's release workflow, use the org composite action:
 
 ```yaml
-- uses: System-B90/.github/actions/craft-release@main
+- uses: Ramot-systems-inc/.github/actions/craft-release@main
   with:
       tag: ${{ github.ref_name }}
 ```

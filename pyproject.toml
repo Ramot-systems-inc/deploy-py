@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "sb90-deploy"
 dynamic = ["version"]
-description = "Shared release bundling, install/upgrade and Hive-integration flows for System-B90 app deployments."
+description = "Shared release bundling, install/upgrade and Hive-integration flows for Ramot Systems app deployments."
 readme = "README.md"
 # Ubuntu 22.04's stock python3. bootstrap.py (shipped in every bundle) itself
 # only needs 3.6 and builds the .venv this package is installed into.
@@ -36,7 +36,7 @@ lint = ["ruff==0.16.9", "vermin==1.6.0", "pre-commit>=4.0.0"]
 sb90-deploy = "sb90_deploy.cli:main"
 
 [project.urls]
-Repository = "https://github.com/System-B90/deploy-py"
+Repository = "https://github.com/Ramot-systems-inc/deploy-py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["sb90_deploy"]

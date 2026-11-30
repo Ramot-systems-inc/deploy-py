@@ -1,4 +1,4 @@
-"""sb90-deploy — shared release bundling, install and upgrade flows for System-B90 apps.
+"""sb90-deploy — shared release bundling, install and upgrade flows for Ramot Systems apps.
 
 Two layers:
 
@@ -13,4 +13,4 @@ install.ps1, update.sh, link-hive.sh); the per-app differences live in each
 app's `deploy/app.json` (see spec.py).
 """
 
-__version__ = "1.1.2"
+__version__ = "1.1.3"

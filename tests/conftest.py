@@ -30,7 +30,7 @@ with open(os.environ["DOCKER_CALL_LOG"], "a") as log:
 joined = " " + " ".join(args) + " "
 env = os.environ.get
 if args[:1] == ["load"]:
-    print("Loaded image: ghcr.io/system-b90/demo/ui:" + env("STUB_LOAD_TAG", "v2.0.0"))
+    print("Loaded image: ghcr.io/ramot-systems-inc/demo/ui:" + env("STUB_LOAD_TAG", "v2.0.0"))
     sys.exit(0)
 if args[:1] == ["save"]:
     import shutil
@@ -69,7 +69,7 @@ APP = {
     "name": "demo",
     "display_name": "Demo",
     "env_prefix": "DEMO",
-    "release_repo": "System-B90/demo",
+    "release_repo": "Ramot-systems-inc/demo",
     "roll": ["ui", "proxy"],
     "containers": {"ui": "demo-ui", "proxy": "demo-proxy"},
     "state": ["nginx/ssl"],
@@ -79,7 +79,7 @@ APP = {
 COMPOSE = """name: demo
 services:
   ui:
-    image: ghcr.io/system-b90/demo/ui:${DEMO_VERSION:?DEMO_VERSION is not set - run ./install.sh}
+    image: ghcr.io/ramot-systems-inc/demo/ui:${DEMO_VERSION:?DEMO_VERSION is not set - run ./install.sh}
   proxy:
     image: nginx:1.27-alpine
 """

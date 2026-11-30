@@ -70,7 +70,7 @@ BREAK_GLASS_PASSWORD_HASH = "BREAK_GLASS_PASSWORD_HASH"
 def scrypt_hash(secret: str, n: int = 16384, r: int = 8, p: int = 1) -> str:
     """`scrypt:<N>:<r>:<p>:<salt>:<key>`, base64url without padding.
 
-    The format @system-b90/hive-nextauth checks break-glass logins against.
+    The format @ramot-systems-inc/hive-nextauth checks break-glass logins against.
     `:` rather than `$`, because Docker Compose interpolates `$` in .env.
     """
 
