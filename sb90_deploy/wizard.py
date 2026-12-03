@@ -321,6 +321,31 @@ class Wizard:
             return ""
         return self.set(VAULT_HANDOFF_HIVE_URL, hive_issuer(hive_url))
 
+    def mattermost_bot(
+        self,
+        username: str | None = None,
+        *,
+        display_name: str = "",
+        description: str = "",
+        channel_url: str = "",
+        icon_path: str | object | None = None,
+        token_key: str = "MATTERMOST_ACCESS_TOKEN",
+        url_key: str = "MATTERMOST_URL",
+    ):
+        """Create/configure a Mattermost bot account and save its access token."""
+        from . import mattermost
+
+        return mattermost.configure_bot(
+            self,
+            username=username or self.app_name or "bot",
+            display_name=display_name or self.display_name,
+            description=description,
+            channel_url=channel_url,
+            icon_path=icon_path,  # type: ignore[arg-type]
+            token_key=token_key,
+            url_key=url_key,
+        )
+
     def break_glass(self, default_username: str = "breakglass") -> str | None:
         """The break-glass user: a local Admin login for when Hive is offline.
 
