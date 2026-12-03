@@ -243,6 +243,43 @@ def test_wizard_keeps_secrets_and_foreign_keys(tmp_path, monkeypatch):
     )
 
 
+def test_wizard_derives_the_vault_handoff_hive_issuer(tmp_path, monkeypatch):
+    from sb90_deploy.spec import AppSpec
+    from sb90_deploy.wizard import Wizard
+
+    monkeypatch.setenv("SB90_WIZARD_DEFAULTS", "1")
+    env = tmp_path / ".env"
+
+    def run(hive_url):
+        w = Wizard(AppSpec(APP), env_path=str(env))
+        url = w.ask("NEXT_PUBLIC_HIVE_URL", "Hive URL", hive_url)
+        derived = w.hive_attestation(url)
+        w.write()
+        return derived, envfile.read(str(env)).get("VAULT_HANDOFF_HIVE_URL")
+
+    # Initial setup: from the Hive URL the operator gave, nothing asked.
+    assert run("https://chive.bis.net/") == ("https://chive.bis.net/api/core/sso",) * 2
+
+    # A changed Hive URL carries the derived value along.
+    previous = "https://chive.bis.net/api/core/sso"
+    env.write_text(
+        f"NEXT_PUBLIC_HIVE_URL=https://chive.bis.net\nVAULT_HANDOFF_HIVE_URL={previous}\n"
+    )
+    w = Wizard(AppSpec(APP), env_path=str(env))
+    assert w.hive_attestation("https://hive.test") == "https://hive.test/api/core/sso"
+
+    # A value set by hand (e.g. Hive's internal address) is kept.
+    custom = "http://hive-nginx/api/core/sso"
+    env.write_text(
+        f"NEXT_PUBLIC_HIVE_URL=https://chive.bis.net\nVAULT_HANDOFF_HIVE_URL={custom}\n"
+    )
+    assert run("https://hive.test") == (custom, custom)
+
+    # No Hive URL, nothing to derive.
+    env.write_text("")
+    assert Wizard(AppSpec(APP), env_path=str(env)).hive_attestation(" ") == ""
+
+
 def test_tls_issues_and_then_reuses(tmp_path):
     from sb90_deploy import tls
 
