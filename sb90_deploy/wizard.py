@@ -63,6 +63,15 @@ def password(length: int = 32) -> str:
     return "".join(secrets.choice(alphabet) for _ in range(length))
 
 
+VAULT_HANDOFF_HIVE_URL = "VAULT_HANDOFF_HIVE_URL"
+
+
+def hive_issuer(hive_url: str) -> str:
+    """Hive's SSO issuer (its OIDC_ISS_ENDPOINT, `HIVE_HOSTNAME/api/core/sso`)
+    for the Hive URL apps sign in with."""
+    return f"{hive_url.strip().rstrip('/')}/api/core/sso"
+
+
 BREAK_GLASS_USERNAME = "BREAK_GLASS_USERNAME"
 BREAK_GLASS_PASSWORD_HASH = "BREAK_GLASS_PASSWORD_HASH"
 
@@ -293,6 +302,24 @@ class Wizard:
             )
         self.set(id_key, client_id)
         self.set(secret_key, client_secret)
+
+    def hive_attestation(
+        self, hive_url: str, hive_url_key: str = "NEXT_PUBLIC_HIVE_URL"
+    ) -> str:
+        """Turn on vault-handoff's Hive key attestation: VAULT_HANDOFF_HIVE_URL,
+        derived from the Hive URL, so nothing is asked. It follows a changed
+        Hive URL; a value the operator set by hand (one the previous Hive URL
+        does not explain) is kept. Call it only in apps that put the user's
+        Hive token in the vault principal (`hiveToken`), or hand-off requests
+        get "sign in again". Returns the value ("" without a Hive URL).
+        """
+        current = self.prev(VAULT_HANDOFF_HIVE_URL)
+        previous_hive = self.prev(hive_url_key)
+        if current and not (previous_hive and current == hive_issuer(previous_hive)):
+            return self.keep(VAULT_HANDOFF_HIVE_URL)
+        if not hive_url.strip():
+            return ""
+        return self.set(VAULT_HANDOFF_HIVE_URL, hive_issuer(hive_url))
 
     def break_glass(self, default_username: str = "breakglass") -> str | None:
         """The break-glass user: a local Admin login for when Hive is offline.
