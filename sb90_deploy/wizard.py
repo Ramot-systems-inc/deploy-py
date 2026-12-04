@@ -350,8 +350,8 @@ class Wizard:
         """The break-glass user: a local Admin login for when Hive is offline.
 
         Writes BREAK_GLASS_USERNAME and BREAK_GLASS_PASSWORD_HASH (scrypt).
-        The password is generated, printed once, and never stored: only its
-        hash reaches .env. A re-run keeps it unless asked to rotate.
+        Prompts for the password (blank auto-generates one and prints it once);
+        only its hash reaches .env. A re-run keeps it unless asked to rotate.
         Returns the new password, or None when the old one was kept.
         """
         username = self.ask(
@@ -367,12 +367,21 @@ class Wizard:
             self.keep(BREAK_GLASS_PASSWORD_HASH)
             return None
 
-        secret = password(24)
-        self.set(BREAK_GLASS_PASSWORD_HASH, scrypt_hash(secret))
         if self.defaults_only:
+            secret = password(24)
+            self.set(BREAK_GLASS_PASSWORD_HASH, scrypt_hash(secret))
             # CI: the log is not a vault. Nobody needs this password.
             say("Break-glass password generated (not shown in defaults-only mode).")
             return secret
+
+        chosen = prompts.secret("Break-glass password (blank to auto-generate)")
+        if chosen:
+            self.set(BREAK_GLASS_PASSWORD_HASH, scrypt_hash(chosen))
+            say(paint("green", f"Break-glass password set for {username}."))
+            return chosen
+
+        secret = password(24)
+        self.set(BREAK_GLASS_PASSWORD_HASH, scrypt_hash(secret))
         line = "=" * 64
         say(paint("yellow", line))
         say(
