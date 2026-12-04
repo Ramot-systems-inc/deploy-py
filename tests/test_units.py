@@ -423,6 +423,7 @@ def test_break_glass_generates_once_and_keeps_on_rerun(tmp_path, monkeypatch, ca
     monkeypatch.delenv("SB90_WIZARD_DEFAULTS", raising=False)
     monkeypatch.delenv("SB90_WIZARD_MISSING_ONLY", raising=False)
     monkeypatch.setattr(prompts, "text", lambda message, default="": default)
+    monkeypatch.setattr(prompts, "secret", lambda message: "")
     answers = iter([False, True])
     monkeypatch.setattr(
         prompts, "confirm", lambda message, default=False: next(answers)
@@ -472,6 +473,7 @@ def test_break_glass_missing_only_adds_it_once_on_upgrade(
     monkeypatch.setattr(
         prompts, "confirm", lambda message, default=False: asked.append(message) or True
     )
+    monkeypatch.setattr(prompts, "secret", lambda message: "")
     monkeypatch.setenv("SB90_WIZARD_MISSING_ONLY", "1")
     monkeypatch.delenv("SB90_WIZARD_DEFAULTS", raising=False)
     env = tmp_path / ".env"
@@ -504,3 +506,34 @@ def test_break_glass_defaults_only_never_prints_the_password(
     secret = w.break_glass()
     assert secret and secret not in capsys.readouterr().out
     assert w.values["BREAK_GLASS_PASSWORD_HASH"].startswith("scrypt:")
+
+
+def test_break_glass_uses_user_chosen_password_when_given(
+    tmp_path, monkeypatch, capsys
+):
+    import base64
+    import hashlib
+
+    from sb90_deploy import prompts
+    from sb90_deploy.spec import AppSpec
+    from sb90_deploy.wizard import Wizard
+
+    monkeypatch.delenv("SB90_WIZARD_DEFAULTS", raising=False)
+    monkeypatch.delenv("SB90_WIZARD_MISSING_ONLY", raising=False)
+    monkeypatch.setattr(prompts, "text", lambda message, default="": default)
+    monkeypatch.setattr(prompts, "secret", lambda message: "my-chosen-pass")
+    env = tmp_path / ".env"
+
+    w = Wizard(AppSpec(APP), env_path=str(env))
+    secret = w.break_glass()
+    w.write()
+    assert secret == "my-chosen-pass"
+    out = capsys.readouterr().out
+    assert "my-chosen-pass" not in out
+    stored = envfile.read(str(env))["BREAK_GLASS_PASSWORD_HASH"]
+    _, n, r, p, salt_b64, key_b64 = stored.split(":")
+    salt = base64.urlsafe_b64decode(salt_b64 + "==")
+    expected = hashlib.scrypt(
+        b"my-chosen-pass", salt=salt, n=int(n), r=int(r), p=int(p), dklen=64
+    )
+    assert base64.urlsafe_b64encode(expected).rstrip(b"=").decode() == key_b64
