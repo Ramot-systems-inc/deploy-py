@@ -111,14 +111,18 @@ def update_manifests(
         if not path.is_file():
             console.warn(f"{manifest.path} not found, skipping")
             continue
-        text = path.read_text(encoding="utf-8")
+        # newline="": keep the file's own line endings. Text mode would turn
+        # LF into CRLF on Windows, leaving the bumped files modified on disk.
+        with path.open(encoding="utf-8", newline="") as file:
+            text = file.read()
         new_text, replaced = re.subn(
             manifest.pattern, rf'\g<1>"{version}"', text, count=manifest.count
         )
         if not replaced:
             console.warn(f"no version in {manifest.path}, skipping")
             continue
-        path.write_text(new_text, encoding="utf-8")
+        with path.open("w", encoding="utf-8", newline="") as file:
+            file.write(new_text)
         updated.append(manifest.path)
     return updated
 

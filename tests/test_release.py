@@ -111,6 +111,18 @@ version = "9.9.9"
 """
 
 
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+def test_update_manifests_keeps_line_endings(tmp_path: Path, eol: str) -> None:
+    original = eol.join(["{", '    "version": "1.0.0"', "}", ""])
+    (tmp_path / "package.json").write_bytes(original.encode())
+
+    release.update_manifests(tmp_path, [Manifest("package.json")], "1.1.0")
+
+    assert (tmp_path / "package.json").read_bytes() == original.replace(
+        "1.0.0", "1.1.0"
+    ).encode()
+
+
 def test_update_manifests_toml_rewrites_only_the_project_version(
     tmp_path: Path,
 ) -> None:
