@@ -7,7 +7,7 @@ on:
     workflow_dispatch:
 
 jobs:
-    # GitHub-hosted on purpose (see the org CLAUDE.md "Runners"): short, PR-only,
+    # GitHub-hosted on purpose (see the org runner rules): short, PR-only,
     # and the Windows leg is real coverage — operators install on Windows too
     # and the self-hosted pool is Linux-only.
     test:
