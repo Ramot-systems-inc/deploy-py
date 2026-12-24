@@ -581,13 +581,26 @@ class Upgrade:
         envfile.set_value(self.d.env_file, self.spec.version_var, self.target)
         # A real env var outranks --env-file in compose substitution; pin it.
         self.compose.extra_env[self.spec.version_var] = self.target
+        # A service on someone else's image (a stock nginx proxy) never runs our tag.
+        with open(self.d.compose_file, encoding="utf-8") as handle:
+            third_party = {
+                reference
+                for reference, own in compose_images(
+                    handle.read(), self.spec.version_var, self.target
+                )
+                if not own
+            }
         for service in self.spec.roll:
             log(self.spec.name, f"rolling {service}...")
             # --no-deps keeps the databases from being recreated as a side effect.
             if not self.compose.ok("up", "-d", "--wait", "--no-deps", service):
                 raise self.abort(f"rolling {service}")
             running = self.compose.service_image(service)
-            if running and ":" in running and not running.endswith(":" + self.target):
+            if (
+                running not in third_party
+                and ":" in running
+                and not running.endswith(":" + self.target)
+            ):
                 raise self.abort(
                     f"post-roll verification: {service} is running {running}, expected {self.target}"
                 )

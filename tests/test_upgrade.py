@@ -105,6 +105,15 @@ def test_wrong_running_tag_is_caught(deployment, tmp_path, calls, monkeypatch, c
     assert "post-roll verification" in capsys.readouterr().out
 
 
+def test_a_rolled_service_on_a_third_party_image_is_not_held_to_our_tag(
+    deployment, tmp_path, calls, monkeypatch
+):
+    """The assignment service's proxy is a stock nginx: every upgrade of it used to end in "Upgrade failed"."""
+    monkeypatch.setenv("STUB_IMAGE", "nginx:1.27-alpine")
+    package = make_bundle(tmp_path / "pkg", "v2.0.0", with_images=True)
+    assert _update(deployment, "--package", str(package)) == 0
+
+
 def test_refuses_a_stopped_stack(deployment, tmp_path, calls, monkeypatch, capsys):
     monkeypatch.setenv("STUB_RUNNING", "0")
     package = make_bundle(tmp_path / "pkg", "v2.0.0", with_images=True)
