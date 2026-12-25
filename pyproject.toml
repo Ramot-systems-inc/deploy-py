@@ -28,8 +28,8 @@ dependencies = [
 
 [project.optional-dependencies]
 # Release bundling only (CI): uv resolves wheels per target platform/Python;
-# backports.zstd (Python 3.14's own compression.zstd) crafts deltas (delta.py).
-bundle = ["uv>=0.5.0", "backports.zstd>=1.0.0; python_version < '3.14'"]
+# backports.zstd (stdlib from 3.14) crafts deltas - zstandard has no prefixes.
+bundle = ["uv>=0.5.0", 'backports.zstd>=1.0.0; python_version < "3.14"']
 dev = ["pytest>=8.0.0"]
 lint = ["ruff==0.16.9", "vermin==1.6.0", "pre-commit>=4.0.0"]
 

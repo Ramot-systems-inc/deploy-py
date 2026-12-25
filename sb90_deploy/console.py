@@ -53,7 +53,8 @@ def paint(color, text):
 
 
 def say(text=""):
-    print(text)
+    # One write: lines logged from several threads must not run together.
+    sys.stdout.write(f"{text}\n")
     sys.stdout.flush()
 
 
