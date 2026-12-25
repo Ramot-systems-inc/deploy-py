@@ -53,9 +53,8 @@ def safe_extract(archive: str, target: str) -> str:
                 tar.extract(member, target, **_FILTER)
         return target
     with tarfile.open(archive, copybufsize=_COPY_BUFFER) as tar:
-        tar.extractall(
-            target, members=list(_check_members(tar, archive, target)), **_FILTER
-        )
+        # Lazily: listing the members first would decompress the archive twice.
+        tar.extractall(target, members=_check_members(tar, archive, target), **_FILTER)
     return target
 
 
