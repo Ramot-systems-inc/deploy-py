@@ -194,19 +194,26 @@ def delta(
         str, typer.Option(help="The new release's offline bundle (.tar.gz or dir).")
     ],
     bases: Annotated[
-        list[str],
+        list[str] | None,
         typer.Option(
             "--base",
             help="Offline bundle of a release the delta upgrades from. Repeatable:"
             " one delta then serves every base.",
         ),
-    ],
+    ] = None,
     out: str = "dist",
+    previous: Annotated[
+        int,
+        typer.Option(
+            help="Also upgrade from this many newest earlier stable releases,"
+            " fetched with `gh` (kept in a cache for the next delta)."
+        ),
+    ] = 0,
 ) -> int:
     """Craft <dir>-delta-<tag>.tar.zst: only what the bases' hosts lack."""
     from .delta import craft
 
-    craft(target, bases, out)
+    craft(target, bases or [], out, previous)
     return 0
 
 

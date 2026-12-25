@@ -158,6 +158,7 @@ Windows update — the operator never chains patches.
 ```
 python -m sb90_deploy delta --target dist/<dir>-offline-v1.3.0.tar.gz \
     --base <dir>-offline-v1.2.1.tar.gz --base <dir>-offline-v1.2.0.tar.gz --out dist
+python -m sb90_deploy delta --target ... --previous 3 # bases: the 3 releases before it, from GitHub
 ./update.sh --package <dir>-delta-v1.3.0.tar.zst       # on the host
 ```
 
@@ -166,14 +167,13 @@ How it stays small, per image layer of the target:
 | Layer | Shipped |
 | --- | --- |
 | On every base (same diffID) | nothing — the host has it loaded |
-| Changed (counterpart at the same position in a base) | `zstd --patch-from` the base layer, `--ultra -22 --long` — one patch per distinct base layer |
-| New (no counterpart), or patches would be bigger | the layer, `--ultra -22 --long` |
+| Changed | `zstd --patch-from --long` the base's layer sharing the most files with it (else the one at the same position) — one patch per distinct base layer |
+| New (no counterpart), or patches would be bigger | the layer, `zstd --long` |
 
 Wheels ship only when some base lacks them; bundle files ship whole (a few KB).
 
 Image archives in app.json's `delta.pinned` (images pinned to a version that
-rarely moves, like a database) are never diffed — patching a large image costs
-tens of minutes for a change that almost never comes. The delta only compares
+rarely moves, like a database) are never diffed. The delta only compares
 their layer diffIDs: a base holding the same layers is served for free, a base
 whose pinned image changed is skipped with a warning, and its hosts upgrade with
 the full offline package.
@@ -193,7 +193,24 @@ Limits:
 * Crafting needs each base's offline bundle and RAM for one base + target layer.
 
 In CI, the `craft-release` action builds it with `delta-bases: <n>` (the `n`
-newest earlier stable releases).
+newest earlier stable releases, `--previous`).
+
+What keeps crafting to seconds (it took 6 to 46 minutes before 1.3.0):
+
+* **The base is a zstd prefix, not a dictionary.** Only a prefix is seen by
+  long-distance matching, which finds unchanged files at any level. It needs
+  `backports.zstd` (the `bundle` extra; stdlib from Python 3.14): python-zstandard
+  only has dictionaries. The frames are ordinary ones that every released
+  sb90-deploy applies, so the package format is unchanged.
+* **Layers are matched by the files they hold**, so a new Dockerfile step doesn't
+  make every later layer ship whole.
+* **Bases are cached.** With `--previous`, each release's layers are kept in
+  `$SB90_DELTA_CACHE` (default `$XDG_CACHE_HOME/sb90-deploy/delta`, on the CI host
+  a disk all runners share), keyed by the bundle's sha256, and the crafted release
+  is added as the next one's base. Without the cache (first run, wiped disk,
+  GitHub-hosted runner) the bases are downloaded, which takes most of the time.
+  The least recently used layers go past `$SB90_DELTA_CACHE_GB` (10);
+  `SB90_DELTA_CACHE=off` turns it off.
 
 ## Publishing a release
 

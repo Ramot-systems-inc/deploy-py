@@ -15,6 +15,7 @@ import io
 import json
 import os
 import tarfile
+import threading
 from dataclasses import dataclass
 
 import zstandard
@@ -23,6 +24,9 @@ from .console import Failure
 
 # Members are vetted by _check_members; "data" also drops odd modes.
 _FILTER = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+# tarfile's default of 16 KB makes threads fight over the GIL: unpacking three
+# bundles at once took 15 s instead of 2.
+_COPY_BUFFER = 4 * 2**20
 _GZIP = b"\x1f\x8b"
 _ZSTD = b"\x28\xb5\x2f\xfd"
 
@@ -48,10 +52,9 @@ def safe_extract(archive: str, target: str) -> str:
             for member in _check_members(tar, archive, target):
                 tar.extract(member, target, **_FILTER)
         return target
-    with tarfile.open(archive) as tar:
-        tar.extractall(
-            target, members=list(_check_members(tar, archive, target)), **_FILTER
-        )
+    with tarfile.open(archive, copybufsize=_COPY_BUFFER) as tar:
+        # Lazily: listing the members first would decompress the archive twice.
+        tar.extractall(target, members=_check_members(tar, archive, target), **_FILTER)
     return target
 
 
@@ -80,6 +83,7 @@ class SavedImages:
     def __init__(self, path: str):
         self.path = path
         self.tar = tarfile.open(path)  # noqa: SIM115 - closed by close()
+        self._lock = threading.Lock()  # one file position, layers read from threads
         try:
             manifest = json.load(self.tar.extractfile("manifest.json"))
         except (KeyError, ValueError, tarfile.TarError) as error:
@@ -99,13 +103,19 @@ class SavedImages:
 
     def layer(self, diff_id: str) -> bytes:
         """The uncompressed layer tar, byte-identical on every daemon."""
-        data = decompress(self.tar.extractfile(self._members[diff_id]).read())
+        with self._lock:
+            data = self.tar.extractfile(self._members[diff_id]).read()
+        data = decompress(data)
         if digest(data) != diff_id:
             raise Failure(
                 f"{os.path.basename(self.path)}: layer {diff_id[:19]} does not"
                 " match its digest"
             )
         return data
+
+    def layer_size(self, diff_id: str) -> int:
+        with self._lock:
+            return self.tar.getmember(self._members[diff_id]).size
 
     def close(self) -> None:
         self.tar.close()
