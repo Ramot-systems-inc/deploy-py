@@ -281,27 +281,21 @@ def previous_bundles(spec: AppSpec, target: str, count: int) -> list[Bundle]:
     return bundles
 
 
-def download(spec: AppSpec, bundles: list[Bundle], directory: str) -> dict[str, str]:
-    """{tag: path}, fetched side by side. One that fails is left out."""
-
-    def fetch(bundle: Bundle) -> str | None:
-        started = time.monotonic()
-        path = os.path.join(directory, bundle.name)
-        try:
-            with open(path, "wb") as handle:
-                _gh_api(
-                    f"repos/{spec.release_repo}/releases/assets/{bundle.asset}",
-                    *("-H", "Accept: application/octet-stream"),
-                    stdout=handle,
-                )
-            if os.path.getsize(path) != bundle.size:
-                raise Failure(f"{bundle.name} was cut short")
-        except Failure as error:
-            warn(f"{bundle.tag} is not a delta base: {error}")
-            return None
-        log("delta", f"downloaded {bundle.name} in {time.monotonic() - started:.0f}s")
-        return path
-
-    with ThreadPoolExecutor(DOWNLOADS) as pool:
-        paths = list(pool.map(fetch, bundles))
-    return {b.tag: path for b, path in zip(bundles, paths, strict=True) if path}
+def download(spec: AppSpec, bundle: Bundle, directory: str) -> str | None:
+    """The bundle's path in `directory`, or None (with a warning) when it fails."""
+    started = time.monotonic()
+    path = os.path.join(directory, bundle.name)
+    try:
+        with open(path, "wb") as handle:
+            _gh_api(
+                f"repos/{spec.release_repo}/releases/assets/{bundle.asset}",
+                *("-H", "Accept: application/octet-stream"),
+                stdout=handle,
+            )
+        if os.path.getsize(path) != bundle.size:
+            raise Failure(f"{bundle.name} was cut short")
+    except Failure as error:
+        warn(f"{bundle.tag} is not a delta base: {error}")
+        return None
+    log("delta", f"downloaded {bundle.name} in {time.monotonic() - started:.0f}s")
+    return path

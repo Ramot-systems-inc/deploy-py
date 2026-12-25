@@ -24,6 +24,9 @@ from .console import Failure
 
 # Members are vetted by _check_members; "data" also drops odd modes.
 _FILTER = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
+# tarfile's default of 16 KB makes threads fight over the GIL: unpacking three
+# bundles at once took 15 s instead of 2.
+_COPY_BUFFER = 4 * 2**20
 _GZIP = b"\x1f\x8b"
 _ZSTD = b"\x28\xb5\x2f\xfd"
 
@@ -49,7 +52,7 @@ def safe_extract(archive: str, target: str) -> str:
             for member in _check_members(tar, archive, target):
                 tar.extract(member, target, **_FILTER)
         return target
-    with tarfile.open(archive) as tar:
+    with tarfile.open(archive, copybufsize=_COPY_BUFFER) as tar:
         tar.extractall(
             target, members=list(_check_members(tar, archive, target)), **_FILTER
         )

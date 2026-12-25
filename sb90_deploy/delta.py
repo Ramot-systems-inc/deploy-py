@@ -52,7 +52,9 @@ from .archive import Image, SavedImages, digest, safe_extract, write_image
 from .bundle import _modes
 from .console import Failure, log, ok, warn
 from .deltabase import (
+    DOWNLOADS,
     Base,
+    Bundle,
     Cache,
     CacheDamaged,
     download,
@@ -399,13 +401,24 @@ def _from_github(
             log("delta", f"{bundle.tag} is cached")
             bases[bundle.tag] = base
     missing = [bundle for bundle in bundles if bundle.tag not in bases]
-    paths = download(spec, missing, scratch) if missing else {}
-    with ThreadPoolExecutor() as pool:
-        bases.update(zip(paths, pool.map(opened, paths.values()), strict=True))
+
+    def fetch(bundle: Bundle) -> Base | None:
+        path = download(spec, bundle, scratch)
+        return opened(path) if path else None
+
+    with ThreadPoolExecutor(DOWNLOADS) as pool:
+        for bundle, base in zip(missing, pool.map(fetch, missing), strict=True):
+            if base:
+                bases[bundle.tag] = base
     if cache:
         for bundle in missing:
             if bundle.tag in bases:
                 cache.store(bundle.key, bases[bundle.tag], pinned, rewrite=not reuse)
+                # The copy just written reads faster than the bundle's gzipped layers,
+                # and its layers' files are listed already.
+                # Not after a CacheDamaged: that run must not depend on the cache.
+                kept = cache.load(bundle.key, pinned) if reuse else None
+                bases[bundle.tag] = kept or bases[bundle.tag]
     return [bases[bundle.tag] for bundle in bundles if bundle.tag in bases]
 
 
