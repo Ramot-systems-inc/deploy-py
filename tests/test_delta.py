@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import io
 import json
 import random
+import shutil
+import tarfile
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
 from conftest import APP, make_bundle, run_cli
 
-from sb90_deploy import delta
+from sb90_deploy import delta, deltabase
 from sb90_deploy.archive import Image, SavedImages, digest, safe_extract, write_image
 from sb90_deploy.console import Failure
 
@@ -205,6 +209,144 @@ def test_a_pinned_image_is_checked_never_diffed(packages, tmp_path, capsys):
     assert "skipping base v1.0.0: pinned nginx.tar changed" in capsys.readouterr().out
     assert set(meta["layers"]) == {digest(_app_layer("v2.0.0"))}
     assert _craft(packages, tmp_path / "none", "v1.0.0") is None
+
+
+def _tar(files: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+def test_a_layer_is_patched_from_the_one_sharing_its_files(tmp_path):
+    """A Dockerfile step added before it moved the modules layer by one."""
+    modules = {f"node_modules/{i}": random.Random(i).randbytes(9_000) for i in range(9)}
+    old, new = _tar(modules), _tar({**modules, "node_modules/new": b"one more"})
+    step = _tar({"step": random.Random(99).randbytes(9_000)})
+    base = _offline(
+        tmp_path / "a" / "demo", "v1.0.0", WHEELS_1, _image("ui:1", [OS_LAYER, old])
+    )
+    target = _offline(
+        tmp_path / "b" / "demo",
+        "v2.0.0",
+        WHEELS_2,
+        _image("ui:2", [OS_LAYER, step, new]),
+    )
+
+    archive = delta.craft(str(target), [str(base)], str(tmp_path / "out"))
+
+    layers = delta.read_meta(str(_extract(archive, tmp_path)))["layers"]
+    assert list(layers[digest(new)]["patch"]) == [digest(old)]
+
+
+def test_file_sizes_reads_a_layer_like_tarfile_does():
+    layer = _tar({"a": b"x" * 700, "empty": b"", "dir/b": b"y" * 512})
+    assert sorted(deltabase.file_sizes(layer).values()) == [512, 700]
+    assert deltabase.file_sizes(b"not a tar" * 100) == {}
+
+
+# -- bases from GitHub, and their cache ----------------------------------------
+
+
+@pytest.fixture
+def github(packages, tmp_path, monkeypatch):
+    """The packages as GitHub releases; `downloads` lists the bundles fetched."""
+    monkeypatch.setenv("SB90_DELTA_CACHE", str(tmp_path / "cache"))
+    releases, files, downloads = [], {}, []
+    for number, (tag, root) in enumerate(packages.items()):
+        path = tmp_path / f"demo-offline-{tag}.tar.gz"
+        with tarfile.open(path, "w:gz") as tar:
+            tar.add(root, arcname="demo")
+        files[number] = path
+        asset = {
+            "id": number,
+            "name": path.name,
+            "size": path.stat().st_size,
+            "digest": "sha256:" + sha256(path.read_bytes()).hexdigest(),
+        }
+        releases.append(
+            {"tag_name": tag, "draft": False, "prerelease": False, "assets": [asset]}
+        )
+
+    def gh_api(path, *args, stdout=None):
+        if path.endswith("/releases?per_page=100"):
+            return json.dumps(releases).encode()
+        number = int(path.rsplit("/", 1)[1])
+        downloads.append(releases[number]["tag_name"])
+        with open(files[number], "rb") as handle:
+            shutil.copyfileobj(handle, stdout)
+        return b""
+
+    monkeypatch.setattr(deltabase, "_gh_api", gh_api)
+    return releases, files, downloads
+
+
+def _craft_previous(github, tmp_path, tag="v2.0.0", count=2):
+    releases, files, downloads = github
+    downloads.clear()
+    number = next(i for i, r in enumerate(releases) if r["tag_name"] == tag)
+    archive = delta.craft(str(files[number]), [], str(tmp_path / "out"), count)
+    return archive and Path(archive).read_bytes(), sorted(downloads)
+
+
+def test_earlier_releases_are_downloaded_once(github, tmp_path):
+    _, downloads = _craft_previous(github, tmp_path)
+    assert downloads == ["v1.0.0", "v1.1.0"]
+    meta = delta.read_meta(
+        str(_extract(str(tmp_path / "out" / "demo-delta-v2.0.0.tar.zst"), tmp_path))
+    )
+    assert meta["bases"] == ["v1.1.0", "v1.0.0"]
+
+    _, downloads = _craft_previous(github, tmp_path)
+    assert downloads == []
+
+
+def test_a_crafted_release_is_cached_as_the_next_ones_base(github, tmp_path):
+    _craft_previous(github, tmp_path, "v1.1.0", count=1)
+    _, downloads = _craft_previous(github, tmp_path)
+    assert downloads == []  # v1.0.0 as v1.1.0's base, v1.1.0 as its target
+
+
+def test_a_reuploaded_bundle_is_not_taken_for_the_cached_one(github, tmp_path):
+    _craft_previous(github, tmp_path)
+    github[0][0]["assets"][0]["digest"] = "sha256:" + "0" * 64
+    _, downloads = _craft_previous(github, tmp_path)
+    assert downloads == ["v1.0.0"]
+
+
+@pytest.mark.parametrize("damage", ["truncate", "delete"])
+def test_a_damaged_cache_is_downloaded_again(github, tmp_path, damage):
+    _craft_previous(github, tmp_path)
+    for blob in (tmp_path / "cache" / "layers").glob("*.zst"):
+        blob.write_bytes(b"") if damage == "truncate" else blob.unlink()
+    archive, downloads = _craft_previous(github, tmp_path)
+    assert archive and downloads == ["v1.0.0", "v1.1.0"]
+    assert _craft_previous(github, tmp_path)[1] == []  # and is whole again
+
+
+def test_the_cache_keeps_to_its_limit(github, tmp_path, monkeypatch):
+    monkeypatch.setenv("SB90_DELTA_CACHE_GB", "0.0001")
+    _craft_previous(github, tmp_path)
+    cached = [p for p in (tmp_path / "cache").rglob("*") if p.is_file()]
+    assert sum(p.stat().st_size for p in cached) <= 0.0001 * 2**30
+
+
+def test_only_stable_releases_below_the_target_are_bases(github, tmp_path):
+    releases = github[0]
+    for tag, flags in (
+        ("v1.2.0", {"draft": True}),
+        ("v1.3.0-rc.1", {"prerelease": True}),
+        ("v3.0.0", {}),
+        ("plugin-x-v1.0.0", {}),
+    ):
+        releases.append({**releases[0], "tag_name": tag, **flags})
+    spec = delta.AppSpec(json.loads(json.dumps(APP)), "app.json")
+    found = deltabase.previous_bundles(spec, "v2.0.0", 5)
+    assert [b.tag for b in found] == ["v1.1.0", "v1.0.0"]
+    assert [b.tag for b in deltabase.previous_bundles(spec, "v1.1.0", 5)] == ["v1.0.0"]
 
 
 # -- through `update --package` ------------------------------------------------
