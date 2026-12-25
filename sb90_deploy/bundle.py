@@ -38,11 +38,14 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from importlib import resources
 from pathlib import Path
 
 from . import __version__
+from .archive import ParallelGzip
 from .console import Failure, log, ok, warn
 from .spec import (
     COMPOSE_FILE,
@@ -129,6 +132,8 @@ def guard(stage: Path) -> None:
 
 
 DEFAULT_BUILD_COMPOSE = "deploy/docker-compose.yml"
+# Images pulled and saved at once: enough to hide one slow pull behind the others.
+IMAGE_WORKERS = 4
 
 
 def build_images(
@@ -186,15 +191,20 @@ def save_images(
         build_images(spec, tag, repo or Path.cwd(), images, build_compose)
     target = stage / "images"
     target.mkdir(exist_ok=True)
-    saved = []
-    for reference, own in images:
+
+    def save(image: tuple[str, bool]) -> str:
+        reference, own = image
         if mode == "pull" or (mode == "build" and not own):
-            subprocess.run(["docker", "pull", reference], check=True)
+            log("bundle", f"pulling {reference}")
+            # --quiet: several progress reports at once are unreadable.
+            subprocess.run(["docker", "pull", "--quiet", reference], check=True)
         archive = target / image_archive_name(reference, own, spec.name)
         log("bundle", f"saving {reference} -> images/{archive.name}")
         subprocess.run(["docker", "save", reference, "-o", str(archive)], check=True)
-        saved.append(reference)
-    return saved
+        return reference
+
+    with ThreadPoolExecutor(IMAGE_WORKERS) as pool:
+        return list(pool.map(save, images))
 
 
 # pip platform tag -> uv's --python-platform
@@ -303,44 +313,57 @@ def download_wheels(
     target platform/Python, resolved as that target sees it (see lock_for)."""
     # Strict on purpose: a dependency that stops publishing a wheel must fail
     # the release here, not on a customer's air-gapped machine.
-    for platform in platforms:
-        for python in pythons:
-            log("bundle", f"vendoring wheels for {platform} / Python {python}...")
-            lock = lock_for(
-                requirements_file,
+    targets = [(platform, python) for platform in platforms for python in pythons]
+
+    def download(target: tuple[str, str], scratch: Path) -> Path:
+        platform, python = target
+        log("bundle", f"vendoring wheels for {platform} / Python {python}...")
+        # Its own directory: another target must not read a half-written wheel.
+        out = scratch / f"{platform}-{python}"
+        out.mkdir()
+        lock = lock_for(
+            requirements_file,
+            platform,
+            python,
+            wheels,
+            index,
+            scratch / f"{platform}-{python}.txt",
+        )
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "download",
+                "--quiet",
+                "--no-deps",
+                "-r",
+                str(lock),
+                "pip",
+                "--only-binary=:all:",
+                "--platform",
                 platform,
+                "--python-version",
                 python,
-                wheels,
+                "--find-links",
+                str(wheels),
+                *_extra_links(),
+                "--extra-index-url",
                 index,
-                wheels.parent / f".lock-{platform}-{python}.txt",
-            )
-            subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "pip",
-                    "download",
-                    "--quiet",
-                    "--no-deps",
-                    "-r",
-                    str(lock),
-                    "pip",
-                    "--only-binary=:all:",
-                    "--platform",
-                    platform,
-                    "--python-version",
-                    python,
-                    "--find-links",
-                    str(wheels),
-                    *_extra_links(),
-                    "--extra-index-url",
-                    index,
-                    "-d",
-                    str(wheels),
-                ],
-                check=True,
-            )
-            lock.unlink()
+                "-d",
+                str(out),
+            ],
+            check=True,
+        )
+        return out
+
+    with (
+        tempfile.TemporaryDirectory(dir=wheels.parent, prefix=".wheels-") as scratch,
+        ThreadPoolExecutor(max(1, len(targets))) as pool,
+    ):
+        for out in list(pool.map(lambda t: download(t, Path(scratch)), targets)):
+            for wheel in out.glob("*.whl"):
+                wheel.replace(wheels / wheel.name)
 
 
 DEFAULT_PIP_INDEX = "https://ramot-systems-inc.github.io/.github/pypi/"
@@ -402,7 +425,11 @@ def _modes(info: tarfile.TarInfo) -> tarfile.TarInfo:
 
 
 def pack(stage_parent: Path, spec: AppSpec, archive: Path) -> None:
-    with tarfile.open(archive, "w:gz") as tar:
+    with (
+        open(archive, "wb") as raw,
+        ParallelGzip(raw) as stream,
+        tarfile.open(fileobj=stream, mode="w|", bufsize=ParallelGzip.BLOCK) as tar,
+    ):
         tar.add(stage_parent / spec.bundle_dir, arcname=spec.bundle_dir, filter=_modes)
     ok(f"packed {archive}")
 
