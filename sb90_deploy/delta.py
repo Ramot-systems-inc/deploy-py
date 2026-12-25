@@ -15,9 +15,10 @@ Image layers are where the size is. Per layer of the target release:
 
 * every base has it (diffID match)        -> not shipped; the host has it loaded
 * some base lacks it                      -> the smaller of
-    - the layer, zstd --long --ultra -22
+    - the layer, zstd --long
     - one zstd --patch-from per distinct base counterpart (the layer at the
-      same position of the same image in that base): only the bytes that changed
+      same position of the same image in that base, or the one closest in size,
+      whichever patches smaller): only the bytes that changed
 
 Archives listed in app.json's `delta.pinned` are never diffed: a base whose
 pinned image's diffIDs differ from the target's is dropped (its hosts need the
@@ -47,15 +48,32 @@ from .bundle import _modes
 from .console import Failure, log, ok, warn
 from .spec import COMPOSE_FILE, SPEC_FILE, VERSION_FILE, AppSpec
 
+# Crafting only (the `bundle` extra); a host applies deltas with `zstandard`.
+try:
+    from compression import zstd as czstd  # Python 3.14+
+except ImportError:
+    try:
+        from backports import zstd as czstd
+    except ImportError:
+        czstd = None
+
 FORMAT = 1
 # The first sb90-deploy that applies deltas. A base bundled with an older one
 # upgrades with its own (older) tools, which cannot: it needs the full package.
 FIRST_TOOL = (0, 6, 0)
 DELTA_DIR = ".delta"
 DELTA_FILE = "delta.json"
-# --ultra -22: its deep match search is what finds a layer's unchanged files in
-# a base of 80 MB+ (Bluz ui layer v1.6.1 -> v1.6.2: 58 KB at 22, 9.4 MB at 19).
-LEVEL = 22
+# A patch's unchanged files are found by long-distance matching, whatever the
+# level, as long as the base is a *prefix* (what `zstd --patch-from` does). The
+# `zstandard` package can only pass it as a dictionary, which that matcher never
+# looks into: only --ultra -22's exhaustive search made up for it, 40-130 times
+# slower (madash ui layer v1.2.1 -> v1.3.0, 73 MB: 37 s for 68 KB, now 0.8 s for
+# 120 KB). A decoder cannot tell the two apart, so older hosts read these too.
+# Whole layers use the same level: 19 is 10% smaller and 15 times slower.
+LEVEL = 12
+# A patch this many times smaller than the layer is from its previous version:
+# no other candidate is worth trying.
+GOOD_PATCH = 4
 # zstd's ceiling: a patch's base + target must fit in one window.
 MAX_WINDOW_LOG = 31
 
@@ -65,23 +83,24 @@ def _window_log(size: int) -> int:
 
 
 def compress(data: bytes, base: bytes | None = None) -> bytes:
-    """zstd --long --ultra -22, or --patch-from=base when given."""
-    params = zstd.ZstdCompressionParameters.from_level(
-        LEVEL,
-        window_log=_window_log(len(data) + len(base or b"")),
-        enable_ldm=True,
-        # Single-threaded: as small and as fast at 22 (measured), and one
-        # window in memory instead of one per worker.
-        threads=0,
+    """zstd --long, or --patch-from=base when given."""
+    if czstd is None:
+        raise Failure(
+            "Crafting a delta needs zstd with prefix support.",
+            'Install the bundling extra: pip install "sb90-deploy[bundle]"',
+        )
+    option = czstd.CompressionParameter
+    return czstd.compress(
+        data,
+        options={
+            option.compression_level: LEVEL,
+            option.window_log: _window_log(len(data) + len(base or b"")),
+            option.enable_long_distance_matching: 1,
+            # A patch is quicker on one core: jobs would each search the base.
+            option.nb_workers: 0 if base else os.cpu_count() or 1,
+        },
+        zstd_dict=czstd.ZstdDict(base, is_raw=True).as_prefix if base else None,
     )
-    dictionary = (
-        zstd.ZstdCompressionDict(base, dict_type=zstd.DICT_TYPE_RAWCONTENT)
-        if base is not None
-        else None
-    )
-    return zstd.ZstdCompressor(
-        compression_params=params, dict_data=dictionary
-    ).compress(data)
 
 
 def expand(blob: bytes, base: bytes | None = None) -> bytes:
@@ -153,12 +172,18 @@ class Package:
             pass
         return ()
 
-    def counterpart(self, archive: str, image: int, index: int) -> str | None:
+    def counterparts(
+        self, archive: str, image: int, index: int, size: int
+    ) -> list[str]:
+        """This package's likeliest versions of a target layer, best first: the one
+        closest in stored size (a step added to the Dockerfile moves every layer
+        after it), and the one at the same position."""
         saved = self.images.get(archive)
         if saved is None or image >= len(saved.images):
-            return None
+            return []
         layers = saved.images[image].diff_ids
-        return layers[index] if index < len(layers) else None
+        nearest = min(layers, key=lambda d: abs(saved.stored_size(d) - size))
+        return list(dict.fromkeys([nearest, *layers[index : index + 1]]))
 
     def layer(self, diff_id: str) -> bytes:
         for saved in self.images.values():
@@ -204,27 +229,33 @@ def _hex(diff_id: str) -> str:
 def plan_layer(
     diff_id: str,
     data: bytes,
-    counterparts: dict[str, str | None],
+    counterparts: dict[str, list[str]],
     bases: dict[str, Package],
 ) -> tuple[dict, dict[str, bytes]]:
     """(delta.json entry, {blob name: bytes}) for one layer: one full blob, or
-    one patch per distinct base counterpart - whichever is smaller.
-    `counterparts` maps each base lacking the layer to its layer at the same
-    position (None: it has none, so only a full blob serves it)."""
-    full_name = _hex(diff_id) + ".zst"
-    full = compress(data)
-    if None in counterparts.values():
-        return {"full": full_name}, {full_name: full}
+    one patch per distinct base layer - whichever is smaller. `counterparts` maps
+    each base lacking the layer to the layers it may be patched from (none: only a
+    full blob serves it); the smallest patch is shipped."""
+    whole = compress(data)
+    name = _hex(diff_id) + ".zst"
+    full = {"full": name}, {name: whole}
+    if not all(counterparts.values()):
+        return full
+    tried: dict[str, bytes] = {}
     entry: dict[str, str] = {}
     blobs: dict[str, bytes] = {}
-    for version, base_id in counterparts.items():
-        if base_id in entry:
-            continue
-        name = f"{_hex(diff_id)}.{_hex(base_id)[:16]}.zst"
-        blobs[name] = compress(data, bases[version].layer(base_id))
-        entry[base_id] = name
-        if sum(map(len, blobs.values())) >= len(full):
-            return {"full": full_name}, {full_name: full}
+    for version, candidates in counterparts.items():
+        for base_id in candidates:
+            if base_id not in tried:
+                tried[base_id] = compress(data, bases[version].layer(base_id))
+            if len(tried[base_id]) * GOOD_PATCH < len(whole):
+                break
+        best = min((c for c in candidates if c in tried), key=lambda c: len(tried[c]))
+        name = f"{_hex(diff_id)}.{_hex(best)[:16]}.zst"
+        entry[best] = name
+        blobs[name] = tried[best]
+        if sum(map(len, blobs.values())) >= len(whole):
+            return full
     return {"patch": entry}, blobs
 
 
@@ -306,8 +337,10 @@ def _stage(target: Package, bases: dict[str, Package], stage: str) -> dict:
                 if diff_id in layers or not missing:
                     continue
                 log("delta", f"{archive} layer {index}: {diff_id[:19]}")
+                size = saved.stored_size(diff_id)
                 counterparts = {
-                    v: bases[v].counterpart(archive, number, index) for v in missing
+                    v: bases[v].counterparts(archive, number, index, size)
+                    for v in missing
                 }
                 layers[diff_id], written = plan_layer(
                     diff_id, saved.layer(diff_id), counterparts, bases
@@ -339,7 +372,7 @@ def _stage(target: Package, bases: dict[str, Package], stage: str) -> dict:
 
 def _pack(parent: str, name: str, archive: str) -> None:
     # The blobs are compressed already; this only squeezes the text files.
-    params = zstd.ZstdCompressionParameters.from_level(19, threads=-1)
+    params = zstd.ZstdCompressionParameters.from_level(3, threads=-1)
     with (
         open(archive, "wb") as raw,
         zstd.ZstdCompressor(compression_params=params).stream_writer(raw) as stream,

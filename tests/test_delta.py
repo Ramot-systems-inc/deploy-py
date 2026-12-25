@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import random
 from pathlib import Path
@@ -10,7 +11,14 @@ import pytest
 from conftest import APP, make_bundle, run_cli
 
 from sb90_deploy import delta
-from sb90_deploy.archive import Image, SavedImages, digest, safe_extract, write_image
+from sb90_deploy.archive import (
+    Image,
+    ParallelGzip,
+    SavedImages,
+    digest,
+    safe_extract,
+    write_image,
+)
 from sb90_deploy.console import Failure
 
 OS_LAYER = random.Random(0).randbytes(150_000)
@@ -257,3 +265,41 @@ def test_update_refuses_a_delta_for_another_base(
     assert "upgrades v1.1.0 to v2.0.0" in out and "demo-offline-v2.0.0.tar.gz" in out
     assert not any(c.startswith("save") for c in calls.joined())
     assert (live / "VERSION").read_text().strip() == "v1.0.0"
+
+
+def test_a_layer_that_moved_is_patched_from_its_old_self(tmp_path):
+    """A step added to the Dockerfile shifts every later layer by one."""
+    base = _offline(tmp_path / "v100" / "demo", "v1.0.0", WHEELS_1)
+    new = random.Random(9).randbytes(20_000)
+    moved = _image(
+        "ghcr.io/ramot-systems-inc/demo/ui:v2.0.0",
+        [OS_LAYER, new, _app_layer("v2.0.0")],
+    )
+    target = _offline(tmp_path / "v200" / "demo", "v2.0.0", WHEELS_2, moved)
+
+    archive = delta.craft(str(target), [str(base)], str(tmp_path / "out"))
+
+    layers = delta.read_meta(str(_extract(archive, tmp_path)))["layers"]
+    assert set(layers[digest(_app_layer("v2.0.0"))]["patch"]) == {
+        digest(_app_layer("v1.0.0"))
+    }
+    assert "full" in layers[digest(new)]
+
+
+def test_the_shipped_decoder_reads_every_patch():
+    """Hosts upgrade with an older sb90-deploy, whose decoder takes the base as a
+    dictionary; crafting passes it as a prefix. The bytes must suit both."""
+    base = random.Random(3).randbytes(500_000)
+    data = base[:200_000] + b"changed" + base[200_000:]
+    patch = delta.compress(data, base)
+    assert len(patch) < 1_000
+    assert delta.expand(patch, base) == data
+
+
+def test_parallel_gzip_is_one_ordinary_gzip_file(tmp_path):
+    data = random.Random(4).randbytes(ParallelGzip.BLOCK * 3 + 17)
+    path = tmp_path / "x.gz"
+    with open(path, "wb") as raw, ParallelGzip(raw) as stream:
+        for start in range(0, len(data), 1_000_003):
+            stream.write(data[start : start + 1_000_003])
+    assert gzip.decompress(path.read_bytes()) == data

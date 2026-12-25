@@ -166,8 +166,8 @@ How it stays small, per image layer of the target:
 | Layer | Shipped |
 | --- | --- |
 | On every base (same diffID) | nothing — the host has it loaded |
-| Changed (counterpart at the same position in a base) | `zstd --patch-from` the base layer, `--ultra -22 --long` — one patch per distinct base layer |
-| New (no counterpart), or patches would be bigger | the layer, `--ultra -22 --long` |
+| Changed (counterpart in a base: closest in size, or at the same position) | `zstd --patch-from` the base layer, `-12 --long` — one patch per distinct base layer |
+| New (no counterpart), or patches would be bigger | the layer, `-12 --long` |
 
 Wheels ship only when some base lacks them; bundle files ship whole (a few KB).
 

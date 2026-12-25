@@ -15,6 +15,8 @@ import io
 import json
 import os
 import tarfile
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import zstandard
@@ -63,6 +65,49 @@ def decompress(data: bytes) -> bytes:
     return data
 
 
+class ParallelGzip:
+    """A write-only gzip stream compressed on every core. It is a series of gzip
+    members, which every gzip reader (tar, bsdtar on Windows, Python) reads as one
+    file. Python's own gzip uses one core, and took most of a minute per bundle."""
+
+    BLOCK = 4 << 20
+
+    def __init__(self, raw, level: int = 6):
+        self._raw = raw
+        self._level = level
+        self._buffer = bytearray()
+        self._workers = os.cpu_count() or 1
+        self._pool = ThreadPoolExecutor(self._workers)
+        self._pending: deque = deque()
+
+    def _submit(self, block: bytes) -> None:
+        self._pending.append(
+            self._pool.submit(gzip.compress, block, self._level, mtime=0)
+        )
+        # Bounded, so a fast reader does not hold the whole bundle in memory.
+        while len(self._pending) > 2 * self._workers:
+            self._raw.write(self._pending.popleft().result())
+
+    def write(self, data: bytes) -> int:
+        self._buffer += data
+        while len(self._buffer) >= self.BLOCK:
+            self._submit(bytes(self._buffer[: self.BLOCK]))
+            del self._buffer[: self.BLOCK]
+        return len(data)
+
+    def __enter__(self) -> ParallelGzip:  # noqa: PYI034 - Self is 3.11+
+        return self
+
+    def __exit__(self, kind, *_) -> None:
+        try:
+            if kind is None:
+                self._submit(bytes(self._buffer))
+                while self._pending:
+                    self._raw.write(self._pending.popleft().result())
+        finally:
+            self._pool.shutdown(cancel_futures=True)
+
+
 def digest(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
@@ -96,6 +141,10 @@ class SavedImages:
     @property
     def diff_ids(self) -> set[str]:
         return set(self._members)
+
+    def stored_size(self, diff_id: str) -> int:
+        """The layer's size as this archive stores it (often compressed)."""
+        return self.tar.getmember(self._members[diff_id]).size
 
     def layer(self, diff_id: str) -> bytes:
         """The uncompressed layer tar, byte-identical on every daemon."""
