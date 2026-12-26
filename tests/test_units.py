@@ -537,3 +537,89 @@ def test_break_glass_uses_user_chosen_password_when_given(
         b"my-chosen-pass", salt=salt, n=int(n), r=int(r), p=int(p), dklen=64
     )
     assert base64.urlsafe_b64encode(expected).rstrip(b"=").decode() == key_b64
+
+
+def _craft_with_cli(tmp_path, monkeypatch, wheels=("demo_cli-1.2.3-py3-none-any.whl",)):
+    """Bundles of an app whose CLI was built earlier in the job, and what was resolved."""
+    from sb90_deploy import bundle
+
+    repo = tmp_path / "repo"
+    (repo / "deploy").mkdir(parents=True)
+    (repo / "dist").mkdir()
+    for name in wheels:
+        (repo / "dist" / name).write_bytes(b"ours")
+    (repo / "deploy" / "dc.yml").write_text(COMPOSE)
+    (repo / "setup.py").write_text("")
+    app = dict(
+        APP,
+        venv_packages=["Demo.CLI", "other"],
+        bundle={
+            "dir": "demo",
+            "files": {"docker-compose.yml": "deploy/dc.yml", "setup.py": "setup.py"},
+            "local_wheels": ["dist/*.whl"],
+        },
+    )
+    (repo / "deploy" / "app.json").write_text(json.dumps(app))
+    resolved = []
+
+    def fake_download(requirements_file, wheels, platforms, pythons, index):
+        resolved.append(requirements_file.read_text(encoding="utf-8"))
+        for name in ("pip-1-py3-none-any.whl", "other-1-py3-none-any.whl"):
+            (wheels / name).write_bytes(b"")
+
+    monkeypatch.setattr(bundle, "download_wheels", fake_download)
+    archives = bundle.craft(
+        str(repo / "deploy" / "app.json"),
+        "v1.2.3",
+        str(tmp_path / "out"),
+        repo=str(repo),
+        images="skip",
+    )
+    return repo, archives, resolved
+
+
+def test_a_package_built_with_the_release_is_never_looked_up_by_name(
+    tmp_path, monkeypatch
+):
+    # pypi.org has unrelated packages called dapi and peekaboo.
+    repo, (online, offline), resolved = _craft_with_cli(tmp_path, monkeypatch)
+    wheel = repo / "dist" / "demo_cli-1.2.3-py3-none-any.whl"
+
+    def requirements(archive):
+        with tarfile.open(archive) as tar:
+            return tar.extractfile("demo/requirements.txt").read().decode().split("\n")
+
+    index = "https://ramot-systems-inc.github.io/.github/pypi"
+    assert f"demo-cli @ {index}/demo-cli/{wheel.name}" in requirements(online)
+    assert "demo-cli==1.2.3" in requirements(offline)
+    assert f"demo-cli @ {wheel.as_uri()}" in resolved[0].split("\n")
+    for lines in (requirements(online), requirements(offline)):
+        assert "other" in lines and "Demo.CLI" not in lines
+    with tarfile.open(offline) as tar:
+        assert tar.extractfile(f"demo/wheels/{wheel.name}").read() == b"ours"
+        assert not [n for n in tar.getnames() if "resolve-requirements" in n]
+
+
+def test_two_local_wheels_of_one_package_are_refused(tmp_path, monkeypatch):
+    from sb90_deploy.console import Failure
+
+    names = ("demo_cli-1.2.2-py3-none-any.whl", "demo_cli-1.2.3-py3-none-any.whl")
+    with pytest.raises(Failure, match="two local wheels of demo-cli"):
+        _craft_with_cli(tmp_path, monkeypatch, names)
+
+
+def test_the_venv_is_updated_when_only_a_version_changes(tmp_path, monkeypatch):
+    import importlib.util
+    from importlib import resources
+
+    path = str(resources.files("sb90_deploy").joinpath("templates/bootstrap.py"))
+    spec = importlib.util.spec_from_file_location("bootstrap_under_test", path)
+    bootstrap = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bootstrap)
+    requirements = tmp_path / "requirements.txt"
+    monkeypatch.setattr(bootstrap, "WHEELS", str(tmp_path / "wheels"))
+    monkeypatch.setattr(bootstrap, "REQUIREMENTS", str(requirements))
+    requirements.write_text("demo==1.2.3\n")
+    before = bootstrap.bundle_stamp()
+    requirements.write_text("demo==1.2.4\n")
+    assert bootstrap.bundle_stamp() != before

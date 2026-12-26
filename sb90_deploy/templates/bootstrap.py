@@ -166,9 +166,12 @@ def venv_python():
 def bundle_stamp():
     """Changes whenever the bundle's install inputs do (an upgrade swaps them)."""
     parts = []
-    for path in sorted(glob.glob(os.path.join(WHEELS, "*.whl"))) + [REQUIREMENTS]:
-        if os.path.exists(path):
-            parts.append("%s:%d" % (os.path.basename(path), os.path.getsize(path)))
+    for path in sorted(glob.glob(os.path.join(WHEELS, "*.whl"))):
+        parts.append("%s:%d" % (os.path.basename(path), os.path.getsize(path)))
+    # In full: from 1.2.3 to 1.2.4 its size stays the same.
+    if os.path.exists(REQUIREMENTS):
+        with open(REQUIREMENTS) as handle:
+            parts.append(handle.read())
     return "\n".join(parts)
 
 

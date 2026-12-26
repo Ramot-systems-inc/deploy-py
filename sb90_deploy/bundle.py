@@ -19,7 +19,8 @@ target platform and Python the bootstrap may find).
 `app.json` bundle keys:
     dir           archive/directory name (default: name)
     files         {"bundle/path": "repo/path", ...}
-    local_wheels  globs of wheels built earlier in the job (e.g. cli/dist/*.whl)
+    local_wheels  globs of wheels built earlier in the job (e.g. cli/dist/*.whl);
+                  a venv package among them is installed from that very file
     platforms     wheel platforms (default manylinux2014_x86_64, win_amd64)
     pythons       Python versions to vendor for (default 3.10 3.11 3.12 3.13)
     build_compose compose file with build: contexts, for `--images build`
@@ -34,12 +35,13 @@ from __future__ import annotations
 
 import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from importlib import resources
 from pathlib import Path
@@ -81,15 +83,64 @@ def _write(path: Path, text: str, executable: bool = False) -> None:
         path.chmod(0o755)
 
 
-def requirements(spec: AppSpec) -> str:
+def _normalized(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def local_wheels(spec: AppSpec, repo: Path, required: bool = True) -> dict[str, Path]:
+    """The wheels built earlier in the job, by package name."""
+    wheels: dict[str, Path] = {}
+    for pattern in spec.bundle.get("local_wheels", []):
+        matches = sorted(glob.glob(str(repo / pattern)))
+        if not matches and required:
+            raise Failure(f"local wheel not built: {pattern}")
+        for match in matches:
+            path = Path(match).resolve()
+            name = _normalized(path.name.split("-")[0])
+            if wheels.setdefault(name, path) != path:
+                raise Failure(
+                    f"two local wheels of {name}: {wheels[name].name}, {path.name}"
+                )
+    return wheels
+
+
+def requirements(
+    spec: AppSpec, local: dict[str, Path], reference: Callable[[str, Path], str]
+) -> str:
+    """`reference` writes the requirement for a package built with this release.
+
+    Such a package is never looked up by name alone: pypi.org has an unrelated
+    dapi with higher versions, which the bundles installed instead of ours. A
+    version isn't enough online either, as both have a 0.5.5.
+    """
     lines = [
         "# Installed into the bundle's .venv by bootstrap.py.",
         f"sb90-deploy=={__version__}",
-    ] + spec.venv_packages
+    ]
+    for package in spec.venv_packages:
+        name = _normalized(re.split(r"[^\w.-]", package)[0])
+        wheel = local.get(name)
+        lines.append(reference(name, wheel) if wheel else package)
     return "\n".join(lines) + "\n"
 
 
-def populate(stage: Path, spec: AppSpec, spec_path: Path, repo: Path, tag: str) -> None:
+def by_version(name: str, wheel: Path) -> str:
+    """For offline bundles: wheels/ is the only source, and holds only ours."""
+    return f"{name}=={wheel.name.split('-')[1]}"
+
+
+def by_file(name: str, wheel: Path) -> str:
+    return f"{name} @ {wheel.as_uri()}"
+
+
+def populate(
+    stage: Path,
+    spec: AppSpec,
+    spec_path: Path,
+    repo: Path,
+    tag: str,
+    requirements_text: str,
+) -> None:
     for target, source in spec.bundle.get("files", {}).items():
         origin = repo / source
         if not origin.exists():
@@ -102,7 +153,7 @@ def populate(stage: Path, spec: AppSpec, spec_path: Path, repo: Path, tag: str) 
             shutil.copy2(origin, destination)
     shutil.copy2(spec_path, stage / SPEC_FILE)
     _write(stage / VERSION_FILE, tag + "\n")
-    _write(stage / "requirements.txt", requirements(spec))
+    _write(stage / "requirements.txt", requirements_text)
     _write(stage / "bootstrap.py", _template("bootstrap.py"), executable=True)
     commands = ["install", "update"] + (
         ["link-hive"] if (stage / OVERLAY_FILE).exists() else []
@@ -276,21 +327,16 @@ def lock_for(
     return out
 
 
-def vendor_wheels(
-    stage: Path, spec: AppSpec, repo: Path, requirements_file: Path
-) -> int:
+def vendor_wheels(stage: Path, spec: AppSpec, local: dict[str, Path]) -> int:
     wheels = stage / "wheels"
     wheels.mkdir(exist_ok=True)
-    local = []
-    for pattern in spec.bundle.get("local_wheels", []):
-        matches = glob.glob(str(repo / pattern))
-        if not matches:
-            raise Failure(f"local wheel not built: {pattern}")
-        for match in matches:
-            shutil.copy2(match, wheels)
-            local.append(match)
+    for wheel in local.values():
+        shutil.copy2(wheel, wheels)
+    # Outside the stage, so it can't end up in the bundle.
+    resolve = stage.parent / "resolve-requirements.txt"
+    _write(resolve, requirements(spec, local, by_file))
     download_wheels(
-        requirements_file,
+        resolve,
         wheels,
         spec.bundle.get("platforms", DEFAULT_PLATFORMS),
         spec.bundle.get("pythons", DEFAULT_PYTHONS),
@@ -451,19 +497,31 @@ def craft(
     work = out_dir / f".stage-{spec.name}"
     shutil.rmtree(work, ignore_errors=True)
     archives = []
+    local = local_wheels(spec, repo_root, required=wheels)
+
+    def by_address(name: str, wheel: Path) -> str:
+        return f"{name} @ {spec.pip_index.rstrip('/')}/{name}/{wheel.name}"
+
     try:
         for flavour in ("online", "offline"):
             parent = work / flavour
             stage = parent / spec.bundle_dir
             stage.mkdir(parents=True)
-            populate(stage, spec, spec_file, repo_root, tag)
+            populate(
+                stage,
+                spec,
+                spec_file,
+                repo_root,
+                tag,
+                requirements(
+                    spec, local, by_address if flavour == "online" else by_version
+                ),
+            )
             guard(stage)
             if flavour == "offline":
                 save_images(stage, spec, tag, images, repo_root, build_compose)
                 if wheels:
-                    count = vendor_wheels(
-                        stage, spec, repo_root, stage / "requirements.txt"
-                    )
+                    count = vendor_wheels(stage, spec, local)
                     ok(f"vendored {count} wheels")
                 else:
                     warn("wheels skipped - the air-gapped install path will fail")
