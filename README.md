@@ -212,7 +212,12 @@ What keeps crafting to seconds (it took 6 to 46 minutes before 1.3.0):
   GitHub-hosted runner) the bases are downloaded, which takes most of the time.
   The least recently used layers go past `$SB90_DELTA_CACHE_GB` (10);
   `SB90_DELTA_CACHE=off` turns it off.
-* **Bundles are unpacked on the cache's disk** when it has room, not in the
+* **The new bundle isn't unpacked.** `bundle --keep-stage` leaves what it packed in
+  `<out>/.stage-<name>/`; the next `delta --target` on that bundle reads it there
+  and deletes it. Unpacking Bluz's took 73 s on a busy CI host.
+* **Each base layer is read once**, for all the patches made from it, and the
+  target's layers are read from the cache (the daemon keeps them gzipped).
+* **Other bundles are unpacked on the cache's disk** when it has room, not in the
   workspace, which on the CI host shares a disk with Docker and every other job.
 
 ## Publishing a release

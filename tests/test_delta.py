@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 from conftest import APP, make_bundle, run_cli
 
-from sb90_deploy import delta, deltabase
+from sb90_deploy import bundle, delta, deltabase
 from sb90_deploy.archive import Image, SavedImages, digest, safe_extract, write_image
 from sb90_deploy.console import Failure
 
@@ -253,6 +253,11 @@ def test_file_sizes_reads_a_layer_like_tarfile_does():
 # -- bases from GitHub, and their cache ----------------------------------------
 
 
+def _unpacked(repo: Path, stage: Path) -> None:
+    ignored = shutil.ignore_patterns("images", "wheels")
+    shutil.copytree(repo, stage, ignore=ignored, dirs_exist_ok=True)
+
+
 @pytest.fixture
 def github(packages, tmp_path, monkeypatch):
     """The packages as GitHub releases; `downloads` lists the bundles fetched."""
@@ -345,6 +350,56 @@ def test_a_reuploaded_bundle_is_not_taken_for_the_cached_one(github, tmp_path):
     github[0][0]["assets"][0]["digest"] = "sha256:" + "0" * 64
     _, downloads = _craft_previous(github, tmp_path)
     assert downloads == ["v1.0.0"]
+
+
+def test_a_bundles_kept_stage_is_read_instead_of_unpacking_it(
+    github, packages, tmp_path, monkeypatch
+):
+    repo = tmp_path / "repo"
+    shutil.copytree(packages["v2.0.0"], repo)
+
+    def save_images(stage, *_):
+        shutil.copytree(packages["v2.0.0"] / "images", stage / "images")
+
+    monkeypatch.setattr(bundle, "save_images", save_images)
+    monkeypatch.setattr(bundle, "populate", lambda stage, *_: _unpacked(repo, stage))
+    out = tmp_path / "dist"
+    _, offline = bundle.craft(
+        str(repo / "app.json"), "v2.0.0", str(out), wheels=False, keep_stage=True
+    )
+    assert (
+        bundle.kept_stage(str(offline))[2] == sha256(offline.read_bytes()).hexdigest()
+    )
+    copy = shutil.copy(offline, tmp_path / offline.name)  # nothing kept beside it
+
+    def contents(target, to):
+        archive = delta.craft(str(target), [], str(tmp_path / to), 2)
+        root = Path(safe_extract(archive, str(tmp_path / to / "x")))
+        return {
+            str(p.relative_to(root)): p.read_bytes()
+            for p in root.rglob("*")
+            if p.is_file()
+        }
+
+    unpacked = contents(copy, "a")
+    opened = []
+    monkeypatch.setattr(delta, "safe_extract", lambda path, _: opened.append(path))
+    assert contents(offline, "b") == unpacked
+    assert not opened
+    assert not list(out.glob(".stage-*"))  # used once
+
+
+def test_a_kept_stage_of_another_archive_is_ignored(packages, tmp_path):
+    archive = tmp_path / "demo-offline-v2.0.0.tar.gz"
+    archive.write_bytes(b"packed")
+    stage = tmp_path / ".stage-demo"
+    stage.mkdir()
+    (stage / bundle.KEPT).write_text(
+        json.dumps(
+            {"archive": [archive.name, 6, 1], "bundle": "offline/demo", "sha256": ""}
+        )
+    )
+    assert bundle.kept_stage(str(archive)) is None
 
 
 @pytest.mark.parametrize("damage", ["truncate", "delete"])

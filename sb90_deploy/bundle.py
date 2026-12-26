@@ -34,6 +34,8 @@ them), third-party ones are pulled, then everything is saved as usual.
 from __future__ import annotations
 
 import glob
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -64,6 +66,9 @@ from .spec import (
 DEFAULT_PLATFORMS = ["manylinux2014_x86_64", "win_amd64"]
 # 3.10 is Ubuntu 22.04's stock python3 - the most common target.
 DEFAULT_PYTHONS = ["3.10", "3.11", "3.12", "3.13"]
+
+# Written last into a stage that `craft` keeps.
+KEPT = "kept.json"
 
 
 def _template(name: str) -> str:
@@ -470,14 +475,49 @@ def _modes(info: tarfile.TarInfo) -> tarfile.TarInfo:
     return info
 
 
-def pack(stage_parent: Path, spec: AppSpec, archive: Path) -> None:
+class _Hashed:
+    """A file that knows the sha256 of what was written to it."""
+
+    def __init__(self, raw):
+        self._raw = raw
+        self.sha256 = hashlib.sha256()
+
+    def write(self, data: bytes) -> int:
+        self.sha256.update(data)
+        return self._raw.write(data)
+
+
+def pack(stage_parent: Path, spec: AppSpec, archive: Path) -> str:
+    """Write `archive`; its sha256."""
     with (
-        open(archive, "wb") as raw,
-        ParallelGzip(raw) as stream,
+        open(archive, "wb") as file,
+        ParallelGzip(raw := _Hashed(file)) as stream,
         tarfile.open(fileobj=stream, mode="w|", bufsize=ParallelGzip.BLOCK) as tar,
     ):
         tar.add(stage_parent / spec.bundle_dir, arcname=spec.bundle_dir, filter=_modes)
     ok(f"packed {archive}")
+    return raw.sha256.hexdigest()
+
+
+def _stage_dir(out_dir: Path, name: str) -> Path:
+    return out_dir / f".stage-{name}"
+
+
+def kept_stage(archive: str) -> tuple[Path, Path, str] | None:
+    """What `craft(keep_stage=True)` left beside its offline `archive`: (what to
+    delete once done with it, the unpacked bundle, the archive's sha256). None
+    when it left nothing, or `archive` is no longer the file it packed."""
+    path = Path(archive).resolve()
+    for record in path.parent.glob(_stage_dir(Path(), "*").name + "/" + KEPT):
+        kept = json.loads(record.read_text(encoding="utf-8"))
+        if path.is_file() and kept["archive"] == [path.name, *_stamp(path)]:
+            return record.parent, record.parent / kept["bundle"], kept["sha256"]
+    return None
+
+
+def _stamp(archive: Path) -> list[int]:
+    stat = archive.stat()
+    return [stat.st_size, stat.st_mtime_ns]
 
 
 def craft(
@@ -488,13 +528,16 @@ def craft(
     images: str = "pull",
     wheels: bool = True,
     build_compose: str | None = None,
+    keep_stage: bool = False,
 ) -> list[Path]:
+    """The online and offline archives. `keep_stage` leaves the offline one's
+    contents beside it, for `delta` to read (and delete) instead of unpacking."""
     spec_file = Path(spec_path).resolve()
     spec = AppSpec.load(str(spec_file))
     repo_root = Path(repo or os.getcwd()).resolve()
     out_dir = Path(out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    work = out_dir / f".stage-{spec.name}"
+    work = _stage_dir(out_dir, spec.name)
     shutil.rmtree(work, ignore_errors=True)
     archives = []
     local = local_wheels(spec, repo_root, required=wheels)
@@ -530,10 +573,18 @@ def craft(
                 if flavour == "online"
                 else spec.offline_archive(tag)
             )
-            pack(parent, spec, archive)
+            sha256 = pack(parent, spec, archive)
             archives.append(archive)
+        if keep_stage:
+            record = {
+                "archive": [archive.name, *_stamp(archive)],
+                "bundle": f"{flavour}/{spec.bundle_dir}",
+                "sha256": sha256,
+            }
+            (work / KEPT).write_text(json.dumps(record), encoding="utf-8")
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        if not (work / KEPT).exists():
+            shutil.rmtree(work, ignore_errors=True)
     github_output = os.environ.get("GITHUB_OUTPUT")
     if github_output:
         with open(github_output, "a", encoding="utf-8") as handle:

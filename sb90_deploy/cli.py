@@ -180,11 +180,29 @@ def bundle(
         ),
     ] = None,
     no_wheels: Annotated[bool, typer.Option("--no-wheels")] = False,
+    keep_stage: Annotated[
+        bool,
+        typer.Option(
+            "--keep-stage",
+            help="Leave the offline bundle's contents beside it, for the [b]delta[/b]"
+            " run that follows: it reads them instead of unpacking the bundle,"
+            " and deletes them.",
+        ),
+    ] = False,
 ) -> int:
     """Craft the online + offline release archives."""
     from .bundle import craft
 
-    craft(app_json, tag, out, repo, images.value, not no_wheels, build_compose)
+    craft(
+        app_json,
+        tag,
+        out,
+        repo,
+        images.value,
+        not no_wheels,
+        build_compose,
+        keep_stage,
+    )
     return 0
 
 
