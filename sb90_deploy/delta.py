@@ -42,6 +42,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -82,6 +83,8 @@ MAX_WINDOW_LOG = 31
 CLEAR_WIN = 20
 # Layer bytes (base + target) worked on at once: bounds memory, not correctness.
 IN_FLIGHT = 3 * 2**30
+SCRATCH = "sb90-delta-"
+SCRATCH_MAX_AGE = 24 * 3600
 
 
 def _window_log(size: int) -> int:
@@ -304,6 +307,24 @@ def craft(
         return _craft(target_path, base_paths, out, previous, cache, reuse=False)
 
 
+def _scratch_disk(
+    target_path: str, previous: int, cache: Cache | None, out_dir: str
+) -> str:
+    """Where to unpack: the cache's disk when it has room, else `out_dir`. On the
+    org's runners `out_dir` shares a disk with Docker and every other job: with
+    those busy, unpacking dapi's bundle there took 37 s instead of 3."""
+    if cache is None or not os.path.isfile(target_path):
+        return out_dir
+    # A killed job leaves its scratch, and nothing else cleans this disk.
+    for left in glob.glob(os.path.join(cache.root, SCRATCH + "*")):
+        with contextlib.suppress(FileNotFoundError):  # another job's cleanup
+            if time.time() - os.path.getmtime(left) > SCRATCH_MAX_AGE:
+                shutil.rmtree(left, ignore_errors=True)
+    # Per release: its bundle, about as much unpacked, and a margin.
+    needed = 3 * os.path.getsize(target_path) * (1 + previous)
+    return cache.root if shutil.disk_usage(cache.root).free > needed else out_dir
+
+
 def _craft(
     target_path: str,
     base_paths: list[str],
@@ -314,7 +335,9 @@ def _craft(
 ) -> str | None:
     out_dir = os.path.abspath(out)
     os.makedirs(out_dir, exist_ok=True)
-    scratch = tempfile.mkdtemp(prefix="sb90-delta-", dir=out_dir)
+    scratch = tempfile.mkdtemp(
+        prefix=SCRATCH, dir=_scratch_disk(target_path, previous, cache, out_dir)
+    )
     packages: list[Package] = []
 
     def opened(path: str) -> Base:
