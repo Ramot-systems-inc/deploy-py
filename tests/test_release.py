@@ -198,6 +198,22 @@ def test_publish_dry_run_commits_bump_and_drops_tag(tmp_path: Path) -> None:
     assert _git(origin, "tag", "-l") == "v1.4.2"
 
 
+def test_publish_tags_a_version_a_merged_pr_already_bumped(tmp_path: Path) -> None:
+    origin, repo = _repo(tmp_path)
+    (repo / "package.json").write_text('{"version": "1.4.3"}\n', encoding="utf-8")
+    (repo / "v.py").write_text('__version__ = "1.4.3"\n', encoding="utf-8")
+    _git(repo, "commit", "-qam", "bumped in a PR")
+    head = _git(repo, "rev-parse", "HEAD")
+
+    code = cli.main(
+        ["publish", "--repo", str(repo), "--bump", "patch", "--no-rc", "-y"]
+    )
+
+    assert code == 0
+    assert _git(repo, "rev-parse", "HEAD") == head
+    assert _git(origin, "rev-parse", "v1.4.3^{commit}") == head
+
+
 def test_publish_refuses_other_branches(tmp_path: Path) -> None:
     _, repo = _repo(tmp_path, branch="feature")
     with pytest.raises(SystemExit, match="Must be on master"):

@@ -1,0 +1,11 @@
+{
+  "name": "sb90-deploy",
+  "display_name": "sb90-deploy",
+  "env_prefix": "SB90",
+  "release_repo": "Ramot-systems-inc/deploy-py",
+  "release": {
+    "branches": ["master"],
+    "manifests": [{ "path": "sb90_deploy/__init__.py", "format": "python" }],
+    "commit_message": "Vibe-Bumped version to {version}"
+  }
+}
