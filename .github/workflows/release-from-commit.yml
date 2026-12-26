@@ -65,8 +65,9 @@ jobs:
                           exit 1
                       fi
                   fi
-                  passed=$(gh run list --workflow=ci.yml --branch=master --event=push --status=success \
-                      --commit="$head" --json=databaseId --jq=length)
+                  # Not --status=success: GitHub's search by result can miss a run that just passed.
+                  passed=$(gh run list --workflow=ci.yml --branch=master --event=push --commit="$head" \
+                      --json=conclusion --jq='[.[] | select(.conclusion == "success")] | length')
                   if [ "$passed" = 0 ]; then echo "::error::CI has not passed on $head"; exit 1; fi
                   echo "VERSION=$version" >> "$GITHUB_ENV"
 

@@ -50,7 +50,7 @@ from dataclasses import dataclass, field
 import zstandard as zstd
 
 from .archive import Image, SavedImages, digest, safe_extract, write_image
-from .bundle import _modes
+from .bundle import _modes, kept_stage
 from .console import Failure, log, ok, warn
 from .deltabase import (
     DOWNLOADS,
@@ -73,14 +73,16 @@ DELTA_FILE = "delta.json"
 # With the base as a zstd *prefix*, long-distance matching sees all of it and
 # finds the unchanged files at any level; a level only squeezes what is left.
 # Bluz's 83 MB ui layer, v1.16.5 -> v1.16.6: 0.3 s at 9, 20 s at 19 for 0.1 MB
-# less. (python-zstandard's dictionaries are never a prefix, so LDM is blind to
-# them: only --ultra -22 found the matches, in over a minute per base.)
-LEVEL = 9
+# less. 3 takes half of 9's CPU time and adds 3% to a package that is mostly new
+# content (Peek-a-Boo v1.9.15). (python-zstandard's
+# dictionaries are never a prefix, so LDM is blind to them: only --ultra -22 found
+# the matches, in over a minute per base.)
+LEVEL = 3
 # zstd's ceiling: a patch's base + target must fit in one window.
 MAX_WINDOW_LOG = 31
 # Patches adding up to less than this share of the layer always beat the whole
-# layer compressed, so that is not even tried.
-CLEAR_WIN = 20
+# layer compressed (image layers shrink 3 to 4 times), so that is not even tried.
+CLEAR_WIN = 5
 # Layer bytes (base + target) worked on at once: bounds memory, not correctness.
 IN_FLIGHT = 3 * 2**30
 SCRATCH = "sb90-delta-"
@@ -105,7 +107,9 @@ def compress(data: bytes, base: bytes | None = None) -> bytes:
         parameter.compression_level: LEVEL,
         parameter.window_log: _window_log(len(data) + len(base or b"")),
         parameter.enable_long_distance_matching: 1,
-        parameter.nb_workers: os.cpu_count() or 1,
+        # A patch is mostly indexing its base, which threads only make slower;
+        # several patches are made at once instead.
+        parameter.nb_workers: 0 if base is not None else os.cpu_count() or 1,
     }
     prefix = libzstd.ZstdDict(base, is_raw=True).as_prefix if base is not None else None
     return libzstd.compress(data, options=options, zstd_dict=prefix)
@@ -264,33 +268,6 @@ def counterpart(
     return best
 
 
-def plan_layer(
-    diff_id: str,
-    data: bytes,
-    counterparts: dict[str, str | None],
-    read: Callable[[str], bytes],
-) -> tuple[dict, dict[str, bytes]]:
-    """(delta.json entry, {blob name: bytes}) for one layer: one full blob, or
-    one patch per distinct base counterpart - whichever is smaller.
-    `counterparts` maps each base lacking the layer to the layer to patch it
-    from there (None: it has none, so only a full blob serves it)."""
-    full_name = _hex(diff_id) + ".zst"
-    if None in counterparts.values():
-        return {"full": full_name}, {full_name: compress(data)}
-    entry: dict[str, str] = {}
-    blobs: dict[str, bytes] = {}
-    for base_id in dict.fromkeys(counterparts.values()):
-        name = f"{_hex(diff_id)}.{_hex(base_id)[:16]}.zst"
-        blobs[name] = compress(data, read(base_id))
-        entry[base_id] = name
-    patches = sum(map(len, blobs.values()))
-    if patches * CLEAR_WIN > len(data):
-        full = compress(data)
-        if len(full) <= patches:
-            return {"full": full_name}, {full_name: full}
-    return {"patch": entry}, blobs
-
-
 def craft(
     target_path: str, base_paths: list[str], out: str, previous: int = 0
 ) -> str | None:
@@ -305,6 +282,10 @@ def craft(
     except CacheDamaged as error:
         warn(f"{error} - starting over with downloaded bases")
         return _craft(target_path, base_paths, out, previous, cache, reuse=False)
+    finally:
+        kept = kept_stage(target_path)
+        if kept:
+            shutil.rmtree(kept[0], ignore_errors=True)
 
 
 def _scratch_disk(
@@ -339,6 +320,9 @@ def _craft(
         prefix=SCRATCH, dir=_scratch_disk(target_path, previous, cache, out_dir)
     )
     packages: list[Package] = []
+    kept = kept_stage(target_path)
+    if kept:
+        log("delta", f"using what {os.path.basename(target_path)} was packed from")
 
     def opened(path: str) -> Base:
         package = Package.open(path, scratch)
@@ -347,12 +331,12 @@ def _craft(
 
     try:
         with ThreadPoolExecutor() as pool:
-            key = (
+            hashing = (
                 pool.submit(_sha256, target_path)
-                if cache and os.path.isfile(target_path)
+                if cache and not kept and os.path.isfile(target_path)
                 else None
             )
-            package = Package.open(target_path, scratch)
+            package = Package.open(str(kept[1]) if kept else target_path, scratch)
             packages.append(package)
             target = package.as_base()
             spec = AppSpec.load(os.path.join(package.root, SPEC_FILE))
@@ -383,7 +367,7 @@ def _craft(
         archive = None
         if bases:
             stage = os.path.join(scratch, "stage", spec.bundle_dir)
-            meta = _stage(package, target, bases, stage, pinned)
+            meta = _stage(package, target, bases, stage, pinned, cache, not reuse)
             archive = os.path.join(out_dir, spec.delta_archive(target.version))
             _pack(os.path.dirname(stage), spec.bundle_dir, archive)
             ok(
@@ -396,8 +380,9 @@ def _craft(
                     handle.write(f"delta={archive}\n")
         else:
             warn("no base can apply a delta - none written")
-        if key:  # the next releases' base
-            cache.store(key.result(), target, pinned, rewrite=not reuse)
+        key = kept[2] if kept else hashing.result() if hashing else None
+        if cache and key:  # the next releases' base
+            cache.store(key, target, pinned, rewrite=not reuse)
         return archive
     finally:
         for package in packages:
@@ -468,12 +453,39 @@ class _Budget:
                 self.changed.notify_all()
 
 
+class _Shared:
+    """Layers several threads need at about the same time: read by the first,
+    dropped after the last of its `uses`."""
+
+    def __init__(self, read: Callable[[str], bytes], uses: dict[str, int]):
+        self._read = read
+        self._uses = uses
+        self._data: dict[str, bytes] = {}
+        self._locks = {diff_id: threading.Lock() for diff_id in uses}
+
+    @contextlib.contextmanager
+    def use(self, diff_id: str):
+        with self._locks[diff_id]:
+            if diff_id not in self._data:
+                self._data[diff_id] = self._read(diff_id)
+            data = self._data[diff_id]
+        try:
+            yield data
+        finally:
+            with self._locks[diff_id]:
+                self._uses[diff_id] -= 1
+                if not self._uses[diff_id]:
+                    del self._data[diff_id]
+
+
 def _stage(
     package: Package,
     target: Base,
     bases: dict[str, Base],
     stage: str,
     pinned: set[str],
+    cache: Cache | None,
+    rewrite: bool,
 ) -> dict:
     shutil.copytree(
         package.root, stage, ignore=shutil.ignore_patterns("images", "wheels")
@@ -498,38 +510,105 @@ def _stage(
                     wanted.setdefault(diff_id, (archive, number, index))
 
     budget = _Budget(IN_FLIGHT)
+    sizes: dict[str, int] = {}
+    shipped: dict[str, int] = {}
 
-    def plan(diff_id: str) -> dict:
-        archive, _, index = position = wanted[diff_id]
+    def write(name: str, blob: bytes) -> str:
+        with open(os.path.join(blobs, name), "wb") as handle:
+            handle.write(blob)
+        shipped[name] = len(blob)
+        return name
+
+    def whole(diff_id: str, data: bytes) -> dict:
+        return {"full": write(_hex(diff_id) + ".zst", compress(data))}
+
+    def again(diff_id: str) -> bytes:
+        """A layer `survey` has read. The daemon may keep layers gzipped, which
+        takes five times longer to unpack than the cache's copy."""
+        if cache and diff_id in cache.kept:
+            with contextlib.suppress(CacheDamaged):
+                return cache.read_layer(diff_id)
+        return package.layer(diff_id)
+
+    def survey(diff_id: str) -> dict[str, str | None]:
+        """What each base lacking the layer patches it from (None: nothing)."""
         with budget.hold(2 * package.layer_size(diff_id)):
             data = package.layer(diff_id)
+            sizes[diff_id] = len(data)
             files = target.files[diff_id] = file_sizes(data)
-            counterparts = {
-                version: counterpart(bases[version], files, position, pinned)
+            if cache:  # for the next releases, while it is in memory
+                cache.keep(diff_id, data, files, rewrite)
+            found = {
+                version: counterpart(bases[version], files, wanted[diff_id], pinned)
                 for version, ids in base_ids.items()
                 if diff_id not in ids
             }
-            entry, written = plan_layer(
-                diff_id, data, counterparts, lambda layer: readers[layer](layer)
-            )
-        for name, blob in written.items():
-            with open(os.path.join(blobs, name), "wb") as handle:
-                handle.write(blob)
-        shipped = sum(map(len, written.values()))
+            if None in found.values():  # only the whole layer serves that base
+                layers[diff_id] = whole(diff_id, data)
+        return found
+
+    def patch(job: tuple[str, list[str]]) -> None:
+        """Every patch from one base layer, so it is read only once. Holds that
+        layer and zstd's output buffer; the target's layers are `shared`."""
+        base_id, diff_ids = job
+        with budget.hold(base_sizes[base_id] + max(sizes[d] for d in diff_ids)):
+            base = readers[base_id](base_id)
+            for diff_id in diff_ids:
+                name = f"{_hex(diff_id)}.{_hex(base_id)[:16]}.zst"
+                with shared.use(diff_id) as data:
+                    write(name, compress(data, base))
+                patches[diff_id][base_id] = name
+
+    def settle(diff_id: str) -> None:
+        """The layer's delta.json entry: its patches, or all of it if smaller."""
+        if diff_id not in layers:
+            names = patches[diff_id]
+            size = sum(shipped[name] for name in names.values())
+            layers[diff_id] = {"patch": names}
+            if size * CLEAR_WIN > sizes[diff_id]:
+                with budget.hold(2 * sizes[diff_id]):
+                    full = whole(diff_id, again(diff_id))
+                smaller = shipped[full["full"]] <= size
+                if smaller:
+                    layers[diff_id] = full
+                for name in names.values() if smaller else full.values():
+                    os.unlink(os.path.join(blobs, name))
+        entry = layers[diff_id]
+        used = entry["patch"].values() if "patch" in entry else entry.values()
+        archive, _, index = wanted[diff_id]
         log(
             "delta",
-            f"{archive} layer {index}: {len(data) / 2**20:.1f} MiB ->"
-            f" {shipped / 2**20:.2f} MiB {'whole' if 'full' in entry else 'patched'}",
+            f"{archive} layer {index}: {sizes[diff_id] / 2**20:.1f} MiB ->"
+            f" {sum(shipped[name] for name in used) / 2**20:.2f} MiB"
+            f" {'whole' if 'full' in entry else 'patched'}",
         )
-        return entry
 
+    layers: dict[str, dict] = {}
+    patches: dict[str, dict[str, str]] = {}
     with ThreadPoolExecutor(os.cpu_count()) as pool:
-        layers = dict(zip(wanted, pool.map(plan, wanted), strict=True))
-    shipped = os.path.join(stage, DELTA_DIR, "wheels")
-    os.makedirs(shipped)
+        by_base: dict[str, list[str]] = {}
+        # The longest jobs first, so none is left running alone at the end.
+        order = sorted(wanted, key=package.layer_size, reverse=True)
+        surveyed = dict(zip(order, pool.map(survey, order), strict=True))
+        base_sizes = {
+            layer: sum(base.files.get(layer, {}).values())
+            for base in bases.values()
+            for layer in base.diff_ids
+        }
+        for diff_id, found in surveyed.items():
+            if diff_id not in layers:
+                patches[diff_id] = {}
+                for base_id in dict.fromkeys(found.values()):
+                    by_base.setdefault(base_id, []).append(diff_id)
+        shared = _Shared(again, {d: len(set(surveyed[d].values())) for d in patches})
+        jobs = sorted(by_base.items(), key=lambda job: -base_sizes[job[0]])
+        list(pool.map(patch, jobs))
+        list(pool.map(settle, wanted))
+    wheels = os.path.join(stage, DELTA_DIR, "wheels")
+    os.makedirs(wheels)
     for name, sha in target.wheels.items():
         if any(base.wheels.get(name) != sha for base in bases.values()):
-            shutil.copy2(os.path.join(package.root, "wheels", name), shipped)
+            shutil.copy2(os.path.join(package.root, "wheels", name), wheels)
     meta = {
         "format": FORMAT,
         "target": target.version,

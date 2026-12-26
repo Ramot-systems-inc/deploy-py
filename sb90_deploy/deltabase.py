@@ -105,6 +105,7 @@ class Cache:
         self.limit = int(limit_gb * 2**30)
         self.releases = os.path.join(root, "releases")
         self.layers = os.path.join(root, "layers")
+        self.kept: set[str] = set()  # written or found by this run
         os.makedirs(self.releases, exist_ok=True)
         os.makedirs(self.layers, exist_ok=True)
 
@@ -130,7 +131,7 @@ class Cache:
         stem = os.path.join(self.layers, diff_id.split(":", 1)[1])
         return stem + ".zst", stem + ".json"
 
-    def _read_layer(self, diff_id: str) -> bytes:
+    def read_layer(self, diff_id: str) -> bytes:
         path = self._layer_paths(diff_id)[0]
         try:
             with open(path, "rb") as handle:
@@ -156,7 +157,7 @@ class Cache:
                 tuple(entry["tool"]),
                 entry["images"],
                 entry["wheels"],
-                self._read_layer,
+                self.read_layer,
             )
             for archive, images in base.images.items():
                 if archive in pinned:
@@ -170,6 +171,26 @@ class Cache:
         except (OSError, KeyError, TypeError, ValueError):
             return None
         return base
+
+    def _has(self, diff_id: str) -> bool:
+        blob, files = self._layer_paths(diff_id)
+        if not (os.path.exists(blob) and os.path.exists(files)):
+            return False
+        os.utime(blob)
+        return True
+
+    def keep(
+        self, diff_id: str, data: bytes, sizes: dict[str, int], rewrite: bool = True
+    ) -> None:
+        """Write one layer; `rewrite=False` leaves one already here alone."""
+        try:
+            if rewrite or not self._has(diff_id):
+                blob, files = self._layer_paths(diff_id)
+                _write(files, json.dumps(sizes).encode())
+                _write(blob, zstd.ZstdCompressor(level=1).compress(data))
+            self.kept.add(diff_id)
+        except OSError as error:
+            warn(f"could not cache layer {diff_id[:19]}: {error}")
 
     def store(
         self, key: str, base: Base, pinned: set[str], rewrite: bool = False
@@ -186,14 +207,9 @@ class Cache:
         }
 
         def keep(diff_id: str) -> None:
-            blob, files = self._layer_paths(diff_id)
-            if not rewrite and os.path.exists(blob) and os.path.exists(files):
-                os.utime(blob)
-                return
-            data = base.read(diff_id)
-            sizes = base.files.get(diff_id) or file_sizes(data)
-            _write(files, json.dumps(sizes).encode())
-            _write(blob, zstd.ZstdCompressor(level=1).compress(data))
+            if (rewrite and diff_id not in self.kept) or not self._has(diff_id):
+                data = base.read(diff_id)
+                self.keep(diff_id, data, base.files.get(diff_id) or file_sizes(data))
 
         entry = {
             "format": CACHE_FORMAT,
