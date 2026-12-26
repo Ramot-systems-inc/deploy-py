@@ -79,7 +79,8 @@ bundle's wheels, so an upgrade that ships new wheels also refreshes the tools.
     "files": {"docker-compose.yml": "deploy/docker-compose.release.yml",
               "docker-compose.hive-local.yml": "deploy/docker-compose.hive-local.yml",
               "setup.py": "scripts/setup.py"},
-    "local_wheels": ["cli/dist/*.whl"]
+    "local_wheels": ["cli/dist/*.whl"] // installed from this very file, never by name:
+                                       // pypi.org may have an unrelated package of that name
   }
 }
 ```
