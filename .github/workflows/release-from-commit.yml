@@ -1,0 +1,81 @@
+# Publishes sb90-deploy without anyone pushing a tag: a version bump on master ("Vibe-Bumped version to 1.3.2", also as
+# a squash merge) is tagged by the publish command once CI passed on it, and the tag starts publish.yml. For whoever
+# can merge but not push tags: a phone, or a cloud session. Run it by hand to release master as it is, when more was
+# merged after the bump.
+name: Release from commit
+
+on:
+    workflow_run:
+        workflows: [CI]
+        types: [completed]
+        branches: [master]
+    workflow_dispatch:
+
+concurrency:
+    group: release-from-commit
+    cancel-in-progress: false
+
+permissions:
+    contents: read
+    actions: read
+
+jobs:
+    release:
+        name: Tag the bumped version
+        # Only a push to this repository's master: a pull request's branch, also a fork's, can be called master too
+        if: >-
+            (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
+            || (github.event.workflow_run.conclusion == 'success'
+            && github.event.workflow_run.event == 'push'
+            && github.event.workflow_run.head_repository.full_name == github.repository
+            && (contains(github.event.workflow_run.head_commit.message, 'bump version')
+            || contains(github.event.workflow_run.head_commit.message, 'bumped version')))
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        steps:
+            # RAMOT_CI_TOKEN, not GITHUB_TOKEN: a tag pushed with that one starts no workflow, so not publish.yml
+            - uses: actions/checkout@v7
+              with:
+                  ref: master
+                  fetch-depth: 0
+                  token: ${{ secrets.RAMOT_CI_TOKEN }}
+
+            - uses: actions/setup-python@v7
+              with:
+                  python-version: "3.13"
+
+            - name: Check that master is ready to release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  # Empty when run by hand
+                  PASSED: ${{ github.event.workflow_run.head_sha }}
+              run: |
+                  head=$(git rev-parse HEAD)
+                  version=$(sed -nE 's/^__version__ = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' sb90_deploy/__init__.py)
+                  subject=$(git log -1 --format=%s "${PASSED:-$head}")
+                  if [ -z "$version" ]; then echo "::error::No version in sb90_deploy/__init__.py"; exit 1; fi
+                  if [ -n "$PASSED" ]; then
+                      bump="^(chore: bump|Vibe-Bumped) version to ${version//./\\.}( \(#[0-9]+\))?$"
+                      if ! grep -qE "$bump" <<< "$subject"; then
+                          echo "Not the bump to $version: $subject"
+                          exit 0
+                      fi
+                      if [ "$PASSED" != "$head" ]; then
+                          echo "::error::Master moved on from the bump. Run this by hand to release it as it is now."
+                          exit 1
+                      fi
+                  fi
+                  passed=$(gh run list --workflow=ci.yml --branch=master --event=push --status=success \
+                      --commit="$head" --json=databaseId --jq=length)
+                  if [ "$passed" = 0 ]; then echo "::error::CI has not passed on $head"; exit 1; fi
+                  echo "VERSION=$version" >> "$GITHUB_ENV"
+
+            # The version is already in the manifests, so the command only tags. It refuses one that isn't newer than
+            # the latest tag.
+            - name: Tag it
+              if: env.VERSION != ''
+              run: |
+                  python -m pip install --quiet .
+                  git config user.name "github-actions[bot]"
+                  git config user.email "github-actions[bot]@users.noreply.github.com"
+                  python -m sb90_deploy publish --version "$VERSION" --no-rc -y
