@@ -211,6 +211,8 @@ What keeps crafting to seconds (it took 6 to 46 minutes before 1.3.0):
   GitHub-hosted runner) the bases are downloaded, which takes most of the time.
   The least recently used layers go past `$SB90_DELTA_CACHE_GB` (10);
   `SB90_DELTA_CACHE=off` turns it off.
+* **Bundles are unpacked on the cache's disk** when it has room, not in the
+  workspace, which on the CI host shares a disk with Docker and every other job.
 
 ## Publishing a release
 

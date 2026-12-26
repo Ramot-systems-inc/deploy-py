@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import random
 import shutil
 import tarfile
 from hashlib import sha256
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from conftest import APP, make_bundle, run_cli
@@ -302,6 +304,34 @@ def test_earlier_releases_are_downloaded_once(github, tmp_path):
 
     _, downloads = _craft_previous(github, tmp_path)
     assert downloads == []
+
+
+@pytest.mark.parametrize(("free", "disk"), [(2**50, "cache"), (0, "out")])
+def test_unpacks_on_the_caches_disk_when_it_has_room(
+    github, tmp_path, monkeypatch, free, disk
+):
+    used = []
+    real = delta.tempfile.mkdtemp
+
+    def mkdtemp(**kwargs):
+        if kwargs.get("prefix") == delta.SCRATCH:
+            used.append(Path(kwargs["dir"]).name)
+        return real(**kwargs)
+
+    monkeypatch.setattr(delta.tempfile, "mkdtemp", mkdtemp)
+    monkeypatch.setattr(
+        delta.shutil, "disk_usage", lambda _path: SimpleNamespace(free=free)
+    )
+    killed, running = (tmp_path / "cache" / (delta.SCRATCH + n) for n in "ab")
+    for left in (killed, running):
+        left.mkdir(parents=True)
+    os.utime(killed, (0, 0))
+
+    archive, _ = _craft_previous(github, tmp_path)
+
+    assert archive and used == [disk]
+    assert list((tmp_path / "cache").glob(delta.SCRATCH + "*")) == [running]
+    assert not list((tmp_path / "out").glob(delta.SCRATCH + "*"))
 
 
 def test_a_crafted_release_is_cached_as_the_next_ones_base(github, tmp_path):
