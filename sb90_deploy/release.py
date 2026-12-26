@@ -193,13 +193,15 @@ def publish(args) -> int:
     updated = update_manifests(root, manifests, str(new))
     if updated:
         _git(root, "add", *updated)
+    # Nothing to commit when a merged PR already bumped the version.
+    if _git(root, "status", "--porcelain"):
         _git(root, "commit", "-m", commit_message.format(version=new))
     _git(root, "tag", "-a", tag, "-m", f"Release {new}")
 
     if args.dry:
         _git(root, "tag", "-d", tag)
         console.ok(
-            f"Dry run: bump committed locally, nothing pushed, tag {tag} deleted."
+            f"Dry run: any bump committed locally, nothing pushed, tag {tag} deleted."
         )
         return 0
     _git(root, "push", "origin", branch)
