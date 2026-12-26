@@ -227,7 +227,8 @@ version, writes it into every file in app.json's `release.manifests`, commits
 it (`chore: bump version to X` unless `release.commit_message` says otherwise),
 and pushes the branch and the annotated tag. That tag
 is what the release workflow and `bundle` build from. `--dry` commits locally
-and pushes nothing.
+and pushes nothing. When a merged PR already bumped the version, it only tags.
+sb90-deploy itself is released this way too (`deploy/app.json` in this repo).
 
 ```jsonc
 "release": {
