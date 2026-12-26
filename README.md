@@ -230,6 +230,12 @@ is what the release workflow and `bundle` build from. `--dry` commits locally
 and pushes nothing. When a merged PR already bumped the version, it only tags.
 sb90-deploy itself is released this way too (`deploy/app.json` in this repo).
 
+Without a machine that can push tags, merge the bump of sb90-deploy
+(`Vibe-Bumped version to X.Y.Z`) and leave the rest to
+`.github/workflows/release-from-commit.yml`: once CI passed on master it runs
+this command, which tags the version. Run that workflow by hand to release
+master when more was merged after the bump.
+
 ```jsonc
 "release": {
   "branches": ["master"],                 // default ["master"]
